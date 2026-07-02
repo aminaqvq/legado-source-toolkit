@@ -5,14 +5,14 @@ import { cleanBookSourceName } from './clean-name.js';
 import { normalizeUrl } from './normalize-url.js';
 import { classifySource } from './classify.js';
 import { validateStructure } from './validate-structure.js';
-import { checkConnectivity } from './validate-online.js';
+import { checkConnectivityCached as checkConnectivity, resetConnectivityCache } from './validate-online.js';
 import { checkSearchUrl } from './validate-search.js';
 import { calculateScore } from './score.js';
 import { dedupeSources } from './dedupe.js';
 import { splitByCategory } from './split.js';
 import { writeJsonFile, ensureOutputDir, writeTextFile } from '../utils/fs.js';
 import { generateSourcesCsv, generateDuplicatesCsv } from '../utils/csv.js';
-import { renderHtmlReport } from '../utils/html-report.js';
+import { renderHtmlReport, renderLegadoPreFlight } from '../utils/html-report.js';
 import {
   validateOutputConsistency, buildGroupMismatchReport, buildCleanedGroupDiffReport,
   findDirtyNames, generateDirtyNamesCsv, generateGroupMismatchesCsv, generateDiffCsv,
@@ -20,6 +20,7 @@ import {
 } from './consistency.js';
 import { heading, info, success, warn, progress, keyValue } from '../utils/logger.js';
 import { runBatchValidation, mapStagesToBatchResult, summarizeBatchValidation } from './batch-validate.js';
+import { validateLegadoCompatibility, autoFixLegadoIssues, stripMetaFields } from './legado-compat.js';
 import pLimit from 'p-limit';
 import path from 'node:path';
 
@@ -36,13 +37,32 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   heading('Legado Source Toolkit — Processing');
   log('▶ 开始处理');
 
-  // ═══ Step 1: Read and parse ═══
+  // ═══ Step 1: Read and parse (support cross-file merge) ═══
   setPhase('读取输入文件');
-  info('Reading input file...');
+  info('Reading input file(s)...');
   log('正在读取输入文件...');
-  const { sources, analyses } = readBookSources(options.inputPath);
-  info(`Found ${sources.length} book source(s)`);
-  log(`✓ 找到 ${sources.length} 个书源`);
+
+  const allPaths = options.inputPaths?.length
+    ? [options.inputPath, ...options.inputPaths]
+    : [options.inputPath];
+
+  let sources: BookSource[] = [];
+  let analyses: SourceAnalysis[] = [];
+  let baseIndex = 0;
+
+  for (const filePath of allPaths) {
+    const result = readBookSources(filePath);
+    // Re-base indices so they're unique across files
+    for (let i = 0; i < result.analyses.length; i++) {
+      result.analyses[i].index = baseIndex + i;
+    }
+    sources.push(...result.sources);
+    analyses.push(...result.analyses);
+    baseIndex = sources.length;
+  }
+
+  info(`Found ${sources.length} book source(s) across ${allPaths.length} file(s)`);
+  log(`✓ 找到 ${sources.length} 个书源 (共 ${allPaths.length} 个文件)`);
 
   if (sources.length === 0) {
     warn('Input file contains no sources. Exiting.');
@@ -64,6 +84,28 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     }
   }
   if (filterCount > 0) { info(`Filtered ${filterCount} source(s) via input options`); log(`✓ 过滤 ${filterCount} 个源（来源选项）`); }
+
+  // ═══ Step 1c: Dead source filter (name/group keywords) ═══
+  if (options.filterDead) {
+    const { DEAD_SOURCE_KEYWORDS, DEAD_GROUP_PATTERNS } = await import('../constants/keywords.js');
+    let deadFilterCount = 0;
+    for (let i = 0; i < analyses.length; i++) {
+      if (!analyses[i].kept) continue;
+      const name = (sources[i].bookSourceName ?? '').toLowerCase();
+      const group = (sources[i].bookSourceGroup ?? '').toLowerCase();
+      const nameDead = DEAD_SOURCE_KEYWORDS.some((kw) => name.includes(kw));
+      const groupDead = DEAD_GROUP_PATTERNS.some((re) => re.test(group));
+      if (nameDead || groupDead) {
+        analyses[i].kept = false;
+        analyses[i].removedReason = `Filtered: dead source keyword match (${nameDead ? 'name' : ''}${nameDead && groupDead ? '+' : ''}${groupDead ? 'group' : ''})`;
+        deadFilterCount++;
+      }
+    }
+    if (deadFilterCount > 0) {
+      info(`Filtered ${deadFilterCount} dead source(s) via name/group keywords`);
+      log(`✓ 过滤 ${deadFilterCount} 个死源（名称/分组关键词）`);
+    }
+  }
 
   // ═══ Step 2: Clean names ═══
   setPhase('名称清洗');
@@ -140,6 +182,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
 
   // ═══ Step 6: Online validation (if enabled) ═══
   if (options.online) {
+    resetConnectivityCache();
     setPhase('在线验证');
     heading('Phase 5/6: Online validation');
     const limit = pLimit(options.concurrency);
@@ -389,7 +432,26 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     return src;
   });
 
-  // ═══ Step 11: Build summary ═══
+  // ═══ Step 11a: Legado compatibility validation ═══
+  setPhase('Legado 兼容性检查');
+  log('正在验证 Legado 兼容性...');
+  let legadoIssues = 0;
+  let legadoFixes = 0;
+  for (const src of finalSources) {
+    const compat = validateLegadoCompatibility(src as unknown as Record<string, unknown>);
+    legadoIssues += compat.totalIssues;
+    const fixes = autoFixLegadoIssues(src as unknown as Record<string, unknown>);
+    legadoFixes += fixes;
+  }
+  if (legadoIssues > 0 || legadoFixes > 0) {
+    info(`Legado compatibility: ${legadoIssues} issue(s) found, ${legadoFixes} auto-fixed`);
+    log(`✓ Legado 兼容性: 发现 ${legadoIssues} 个问题，自动修复 ${legadoFixes} 个`);
+  } else {
+    success('Legado compatibility: all sources clean');
+    log('✓ Legado 兼容性: 全部通过');
+  }
+
+  // ═══ Step 11b: Build summary ═══
   const summary = buildSummary(analyses, sources, dedupeResult.groups.length, removedCount, excludedAvail.size > 0, batchValidationSummary);
 
   const report: ProcessReport = {
@@ -413,6 +475,14 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   writeJsonFile(
     path.join(options.outDir, 'cleaned-sources.json'),
     finalSources,
+    options.outputFormat === 'pretty',
+  );
+
+  // 1b. legado-import-ready.json (cleaned + meta stripped + Legado-safe)
+  const legadoReady = finalSources.map((s) => stripMetaFields(s));
+  writeJsonFile(
+    path.join(options.outDir, 'legado-import-ready.json'),
+    legadoReady,
     options.outputFormat === 'pretty',
   );
 
@@ -461,6 +531,9 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
 
   // HTML report
   writeTextFile(path.join(reportsDir, 'report.html'), renderHtmlReport(report));
+
+  // Legado Pre-Flight report
+  writeTextFile(path.join(options.outDir, 'legado-preflight.html'), renderLegadoPreFlight(report));
 
   // ═══ Output consistency check + detailed reports ═══
   const consistency = validateOutputConsistency(analyses, finalSources, groups, summary);

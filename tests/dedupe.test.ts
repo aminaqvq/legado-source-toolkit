@@ -124,4 +124,40 @@ describe('dedupeSources', () => {
     expect(r.kept[2]).toBe(false);
     expect(r.groups).toHaveLength(1);
   });
+
+  it('should dedupe by rule fingerprint — same rules, different URLs', () => {
+    const rules = {
+      ruleSearch: { bookList: 'ul.list', name: 'h3.title', bookUrl: 'a@href' },
+      ruleBookInfo: { name: 'h1.bookname', author: 'span.author' },
+      ruleToc: { chapterList: 'div#list a', chapterName: 'a' },
+      ruleContent: { content: 'div#content', nextContentUrl: 'a.next@href' },
+    };
+    const s1 = makeSource({ bookSourceUrl: 'https://site-a.com', ...rules });
+    const s2 = makeSource({ bookSourceUrl: 'https://site-b.com', ...rules });
+    const a1 = makeAnalysis(0, { score: 90, inferredGroup: '小说' });
+    const a2 = makeAnalysis(1, { score: 50, inferredGroup: '小说' });
+
+    const r = dedupeSources([s1, s2], [a1, a2], { level: 'rule-fingerprint' });
+    expect(r.kept[0]).toBe(true);
+    expect(r.kept[1]).toBe(false);
+    expect(r.groups).toHaveLength(1);
+    expect(r.groups[0].reason).toContain('rule-fingerprint');
+  });
+
+  it('should NOT dedupe by rule fingerprint when rules differ', () => {
+    const s1 = makeSource({
+      bookSourceUrl: 'https://site-a.com',
+      ruleSearch: { bookList: 'ul.list', name: 'h3.title', bookUrl: 'a@href' },
+    });
+    const s2 = makeSource({
+      bookSourceUrl: 'https://site-b.com',
+      ruleSearch: { bookList: 'div.items', name: 'p.name', bookUrl: 'a.link@href' },
+    });
+    const a1 = makeAnalysis(0, { score: 90, inferredGroup: '小说' });
+    const a2 = makeAnalysis(1, { score: 50, inferredGroup: '小说' });
+
+    const r = dedupeSources([s1, s2], [a1, a2], { level: 'rule-fingerprint' });
+    expect(r.kept).toEqual([true, true]);
+    expect(r.groups).toHaveLength(0);
+  });
 });

@@ -5,11 +5,12 @@ import type { InspectData, UploadResult } from '../lib/api-types';
 interface Props {
   value: string;
   onChange: (path: string) => void;
+  disabled?: boolean;
   onInspect?: (data: InspectData) => void;
   onUpload?: (res: UploadResult) => void;
 }
 
-export default function FilePicker({ value, onChange, onInspect, onUpload }: Props) {
+export default function FilePicker({ value, onChange, disabled, onInspect, onUpload }: Props) {
   const [uploading, setUploading] = useState(false);
   const [fileInfo, setFileInfo] = useState<{ name: string; size: number } | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -42,7 +43,7 @@ export default function FilePicker({ value, onChange, onInspect, onUpload }: Pro
       <div className="input-group">
         <label>文件路径</label>
         <input type="text" value={value} onChange={e => onChange(e.target.value)}
-          placeholder="./bookSource.json" />
+          placeholder="./bookSource.json" disabled={disabled} />
       </div>
 
       <div className={`drop-zone ${dragOver ? 'drag-over' : ''}`}
@@ -52,10 +53,11 @@ export default function FilePicker({ value, onChange, onInspect, onUpload }: Pro
           const f = e.dataTransfer.files[0]; if (f) handleUpload(f); }}>
         <p>📂 拖拽 JSON 文件到此处上传</p>
         <p className="or">或</p>
-        <button onClick={() => ref.current?.click()} disabled={uploading}>
+        <button onClick={() => ref.current?.click()} disabled={disabled || uploading}>
           {uploading ? '上传中...' : '选择文件'}
         </button>
         <input ref={ref} type="file" accept=".json" style={{ display: 'none' }}
+          disabled={disabled}
           onChange={e => { const f = e.target.files?.[0]; if (f) handleUpload(f); }} />
       </div>
 

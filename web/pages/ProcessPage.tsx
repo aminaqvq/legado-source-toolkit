@@ -137,7 +137,7 @@ export default function ProcessPage() {
     <div className="page">
       <h2>⚡ 处理运行</h2>
 
-      <FilePicker value={inputPath} onChange={setInputPath} />
+      <FilePicker value={inputPath} onChange={setInputPath} disabled={running} />
 
       {!inputPath && (
         <div className="empty-hint" style={{ marginTop: 8, color: '#888', fontSize: '0.85rem' }}>
@@ -148,20 +148,20 @@ export default function ProcessPage() {
       <div className="config-grid-3" style={{ marginTop: 16 }}>
         <div className="input-group">
           <label>输出目录</label>
-          <input type="text" value={outDir} onChange={e => setOutDir(e.target.value)} placeholder="例如: output" />
+          <input type="text" value={outDir} onChange={e => setOutDir(e.target.value)} placeholder="例如: output" disabled={running} title="处理结果存放的目录路径（相对项目根目录），所有输出文件将写入此目录下" />
           {outDirEmptyMsg && <div style={{ color: '#c5221f', fontSize: '0.8rem', marginTop: 2 }}>{outDirEmptyMsg}</div>}
         </div>
-        <div className="input-group"><label>去重级别</label><select value={dedupeLevel} onChange={e => setDedupeLevel(e.target.value)}>{DEDUPE_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}</select></div>
-        <div className="input-group"><label>分组模式</label><select value={groupMode} onChange={e => setGroupMode(e.target.value)}>{GROUP_MODES.map(o => <option key={o} value={o}>{o}</option>)}</select></div>
-        <div className="input-group"><label>并发数</label><input type="number" value={concurrency} onChange={e => setConcurrency(+e.target.value)} min={1} max={20} /></div>
-        <div className="input-group"><label>超时 (ms)</label><input type="number" value={timeout} onChange={e => setTimeout_(+e.target.value)} min={1000} step={1000} /></div>
+        <div className="input-group"><label>去重级别</label><select value={dedupeLevel} onChange={e => setDedupeLevel(e.target.value)} disabled={running} title="none=不去重 | exact=完全匹配去重 | url=按URL去重 | conservative=保守去重(推荐) | host=按主机去重(激进) | aggressive=激进去重(危险)">{DEDUPE_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}</select></div>
+        <div className="input-group"><label>分组模式</label><select value={groupMode} onChange={e => setGroupMode(e.target.value)} disabled={running} title="category-first=分类优先(推荐)：自动分析并归类 | preserve=保留原分组不变 | append=将分类追加到原分组后 | overwrite=用分析出的分类完全覆盖原分组">{GROUP_MODES.map(o => <option key={o} value={o}>{o}</option>)}</select></div>
+        <div className="input-group"><label>并发数</label><input type="number" value={concurrency} onChange={e => setConcurrency(+e.target.value)} min={1} max={50} disabled={running} title="在线验证的并发请求数，越大验证越快，但可能被目标网站限流或导致本地网络拥堵" /></div>
+        <div className="input-group"><label>超时 (ms)</label><input type="number" value={timeout} onChange={e => setTimeout_(+e.target.value)} min={1000} step={1000} disabled={running} title="每个HTTP请求的超时时间（毫秒），超时将被判定为不可用；网络较慢时可适当增大" /></div>
         <div className="input-group checkbox-group">
-          <label><input type="checkbox" checked={online} onChange={e => setOnline(e.target.checked)} /> 在线验证</label>
-          <label><input type="checkbox" checked={includeUnknown} onChange={e => setIncludeUnknown(e.target.checked)} /> 包含 unknown</label>
-          <label><input type="checkbox" checked={includeComplex} onChange={e => setIncludeComplex(e.target.checked)} /> 包含 complex_unverified</label>
-          <label><input type="checkbox" checked={includeUnavailable} onChange={e => setIncludeUnavailable(e.target.checked)} /> 包含 unavailable</label>
-          <label><input type="checkbox" checked={writeNormalizedUrl} onChange={e => setWriteNormalizedUrl(e.target.checked)} /> 写回 normalizedUrl</label>
-          <label><input type="checkbox" checked={strict} onChange={e => setStrict(e.target.checked)} /> strict 一致性检查</label>
+          <label title="开启后会对每个书源进行连通性检查（HTTP请求）和搜索验证，耗时较长但能准确判断可用性"><input type="checkbox" checked={online} onChange={e => setOnline(e.target.checked)} disabled={running} /> 在线验证</label>
+          <label title="在输出中包含 availability=unknown 的书源（未验证可用性的源），建议保持关闭"><input type="checkbox" checked={includeUnknown} onChange={e => setIncludeUnknown(e.target.checked)} disabled={running} /> 包含 unknown</label>
+          <label title="在输出中包含 complex_unverified 的书源（含复杂JS规则，未能完全验证），建议保持关闭"><input type="checkbox" checked={includeComplex} onChange={e => setIncludeComplex(e.target.checked)} disabled={running} /> 包含 complex_unverified</label>
+          <label title="在输出中包含 unavailable（已失效/超时/被屏蔽）的书源，建议保持关闭"><input type="checkbox" checked={includeUnavailable} onChange={e => setIncludeUnavailable(e.target.checked)} disabled={running} /> 包含 unavailable</label>
+          <label title="将规范化处理后的标准URL写回书源的 bookSourceUrl 字段，替换原始URL"><input type="checkbox" checked={writeNormalizedUrl} onChange={e => setWriteNormalizedUrl(e.target.checked)} disabled={running} /> 写回 normalizedUrl</label>
+          <label title="启用严格模式：若输出一致性检查（输出 vs 分组校验）不通过则抛出错误终止处理，默认开启"><input type="checkbox" checked={strict} onChange={e => setStrict(e.target.checked)} disabled={running} /> strict 一致性检查</label>
         </div>
       </div>
 
@@ -169,7 +169,7 @@ export default function ProcessPage() {
         <div className="warning-banner">
           ⚠️ <strong>危险操作</strong>: {dedupeLevel} 级去重可能误删不同分类/不同类型的源。
           <label style={{ display: 'block', marginTop: 8 }}>
-            <input type="checkbox" checked={riskyConfirm} onChange={e => setRiskyConfirm(e.target.checked)} />
+            <input type="checkbox" checked={riskyConfirm} onChange={e => setRiskyConfirm(e.target.checked)} disabled={running} />
             我理解这可能误删不同源，确认使用 {dedupeLevel} 去重
           </label>
         </div>
@@ -195,7 +195,6 @@ export default function ProcessPage() {
           status={running ? 'running' : processTask.status}
           currentPhase={taskPhase}
           totalProgress={processTask.totalProgress}
-          phaseProgress={processTask.phaseProgress}
           connProgress={processTask.connProgress}
           searchProgress={processTask.searchProgress}
         />

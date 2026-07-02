@@ -71,7 +71,7 @@ interface AppContextValue extends AppState {
 const defaultUpload: UploadState = { uploadId: '', filePath: '', fileName: '', fileSize: 0, uploaded: false };
 const defaultProcessOptions: ProcessOptionsState = {
   outDir: '', dedupe: 'conservative', groupMode: 'category-first',
-  concurrency: 16, timeout: 8000, online: false,
+  concurrency: 32, timeout: 8000, online: true,
   includeUnknown: false, includeComplex: false, includeUnavailable: false,
   writeNormalizedUrl: false, strict: true,
 };

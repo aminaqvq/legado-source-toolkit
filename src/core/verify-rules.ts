@@ -367,20 +367,31 @@ export async function verifyRuleBookInfo(
   }
 
   try {
-    const fetchResult = await safeFetch(bookUrl, source, {
+    const resolvedUrl = resolveCandidateUrl(bookUrl, {
+      baseUrl: source.bookSourceUrl ?? '',
+      sourceBaseUrl: source.bookSourceUrl ?? '',
+    });
+    if (!resolvedUrl) {
+      errors.push('invalid_url');
+      return makeResult('bookInfo', 'RULE_PARSE_ERROR', startTime, logs, `Cannot resolve book URL: ${bookUrl}`, undefined, undefined, undefined, undefined, rules, errors, suggestions);
+    }
+
+    logs.push(`resolved URL: ${resolvedUrl}`);
+
+    const fetchResult = await safeFetch(resolvedUrl, source, {
       timeout: options.timeout,
       allowPrivateNetwork: options.allowPrivateNetwork,
     });
 
     logs.push(`HTTP ${fetchResult.status}, ${fetchResult.body.length} bytes`);
-    const netTrace = buildNetworkTrace(bookUrl, 'GET', fetchResult);
+    const netTrace = buildNetworkTrace(resolvedUrl, 'GET', fetchResult);
 
     if (!fetchResult.ok || isErrorBody(fetchResult.body)) {
       mapFetchFailure(fetchResult, errors);
       return makeResult(
         'bookInfo', 'RULE_EMPTY_RESULT', startTime, logs,
         `HTTP ${fetchResult.status} — response appears invalid`,
-        bookUrl, fetchResult.body.length, 0, undefined, rules, errors, suggestions, netTrace,
+        resolvedUrl, fetchResult.body.length, 0, undefined, rules, errors, suggestions, netTrace,
       );
     }
 
@@ -392,7 +403,7 @@ export async function verifyRuleBookInfo(
       durationMs: nameResult.duration,
     });
 
-    const bookInfo = extractBookInfo(source, fetchResult.body, bookUrl, logs, rules, errors, suggestions);
+    const bookInfo = extractBookInfo(source, fetchResult.body, resolvedUrl, logs, rules, errors, suggestions);
     const sample = bookInfo.name ?? '';
 
     if (!bookInfo.name) {
@@ -406,7 +417,7 @@ export async function verifyRuleBookInfo(
     return {
       status: bookInfo.name ? 'RULE_VERIFIED' : 'RULE_EMPTY_RESULT',
       stage: 'bookInfo',
-      url: bookUrl,
+      url: resolvedUrl,
       responseSize: fetchResult.body.length,
       resultSample: sample,
       duration: Date.now() - startTime,
@@ -451,20 +462,31 @@ export async function verifyRuleToc(
   }
 
   try {
-    const fetchResult = await safeFetch(tocUrl, source, {
+    const resolvedUrl = resolveCandidateUrl(tocUrl, {
+      baseUrl: source.bookSourceUrl ?? '',
+      sourceBaseUrl: source.bookSourceUrl ?? '',
+    });
+    if (!resolvedUrl) {
+      errors.push('invalid_url');
+      return makeResult('toc', 'RULE_PARSE_ERROR', startTime, logs, `Cannot resolve TOC URL: ${tocUrl}`, undefined, undefined, undefined, undefined, rules, errors, suggestions);
+    }
+
+    logs.push(`resolved URL: ${resolvedUrl}`);
+
+    const fetchResult = await safeFetch(resolvedUrl, source, {
       timeout: options.timeout,
       allowPrivateNetwork: options.allowPrivateNetwork,
     });
 
     logs.push(`HTTP ${fetchResult.status}, ${fetchResult.body.length} bytes`);
-    const netTrace = buildNetworkTrace(tocUrl, 'GET', fetchResult);
+    const netTrace = buildNetworkTrace(resolvedUrl, 'GET', fetchResult);
 
     if (!fetchResult.ok || isErrorBody(fetchResult.body)) {
       mapFetchFailure(fetchResult, errors);
       return makeResult(
         'toc', 'RULE_EMPTY_RESULT', startTime, logs,
         `HTTP ${fetchResult.status} — response appears invalid`,
-        tocUrl, fetchResult.body.length, 0, undefined, rules, errors, suggestions, netTrace,
+        resolvedUrl, fetchResult.body.length, 0, undefined, rules, errors, suggestions, netTrace,
       );
     }
 
@@ -483,11 +505,11 @@ export async function verifyRuleToc(
       return makeResult(
         'toc', 'RULE_EMPTY_RESULT', startTime, logs,
         'chapterList returned 0 results',
-        tocUrl, fetchResult.body.length, 0, undefined, rules, errors, suggestions, netTrace,
+        resolvedUrl, fetchResult.body.length, 0, undefined, rules, errors, suggestions, netTrace,
       );
     }
 
-    const chapters = extractChapterItems(source, fetchResult.body, listResult, tocUrl, logs, rules, errors, suggestions);
+    const chapters = extractChapterItems(source, fetchResult.body, listResult, resolvedUrl, logs, rules, errors, suggestions);
     const hasChapterUrl = chapters.some(c => c.chapterUrl);
 
     const sample = chapters.length > 0
@@ -497,7 +519,7 @@ export async function verifyRuleToc(
     return {
       status: chapters.length > 0 && hasChapterUrl ? 'RULE_VERIFIED' : 'RULE_EMPTY_RESULT',
       stage: 'toc',
-      url: tocUrl,
+      url: resolvedUrl,
       responseSize: fetchResult.body.length,
       resultCount: chapters.length,
       resultSample: sample,

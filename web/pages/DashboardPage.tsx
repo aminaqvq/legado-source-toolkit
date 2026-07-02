@@ -4,6 +4,30 @@ import StatCard from '../components/StatCard';
 import type { ResultsListEntry } from '../lib/api-types';
 
 interface Props { onNavigate: (page: string) => void; }
+
+interface QuickItem { page: string; label: string; icon: string }
+
+const GROUPS: { label: string; items: QuickItem[] }[] = [
+  { label: '处理流水线', items: [
+    { page: 'upload',   label: '上传书源', icon: '📤' },
+    { page: 'inspect',  label: '概览审查', icon: '🔍' },
+    { page: 'process',  label: '处理运行', icon: '⚡' },
+    { page: 'results',  label: '结果查看', icon: '📊' },
+  ]},
+  { label: '清洗与校验', items: [
+    { page: 'namecleaning',    label: '名称清洗',    icon: '🏷️' },
+    { page: 'urlnormalization', label: 'URL 规范化', icon: '🔗' },
+    { page: 'duplicates',      label: '去重风险',    icon: '🔄' },
+    { page: 'consistency',     label: '验收中心',    icon: '✅' },
+  ]},
+  { label: '审计与浏览', items: [
+    { page: 'sources', label: '书源列表', icon: '📋' },
+    { page: 'audit',   label: '审计中心', icon: '📋' },
+  ]},
+  { label: '工具', items: [
+    { page: 'debug', label: '单源调试', icon: '🐛' },
+  ]},
+];
 export default function DashboardPage({ onNavigate }: Props) {
   const [apiStatus, setApiStatus] = useState<'checking' | 'online' | 'offline'>('checking');
   const [recent, setRecent] = useState<ResultsListEntry[]>([]);
@@ -26,14 +50,19 @@ export default function DashboardPage({ onNavigate }: Props) {
         </div>
       </div>
 
-      <div className="quick-actions">
-        <button className="action-card" onClick={() => onNavigate('upload')}>📤 上传书源</button>
-        <button className="action-card" onClick={() => onNavigate('inspect')}>🔍 概览审查</button>
-        <button className="action-card" onClick={() => onNavigate('process')}>⚡ 处理运行</button>
-        <button className="action-card" onClick={() => onNavigate('results')}>📊 结果查看</button>
-        <button className="action-card" onClick={() => onNavigate('sources')}>📋 书源列表</button>
-        <button className="action-card" onClick={() => onNavigate('duplicates')}>🔄 去重风险</button>
-        <button className="action-card" onClick={() => onNavigate('consistency')}>✅ 验收中心</button>
+      <div className="quick-action-sections">
+        {GROUPS.map(g => (
+          <div key={g.label} className="quick-action-group">
+            <h4 className="quick-action-group-label">{g.label}</h4>
+            <div className="quick-actions">
+              {g.items.map(item => (
+                <button key={item.page} className="action-card" onClick={() => onNavigate(item.page)}>
+                  {item.icon} {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
 
       {latest?.summary && (

@@ -24,12 +24,11 @@ interface Props {
   status: string;
   currentPhase?: string;
   totalProgress?: number;
-  phaseProgress?: number;
   connProgress?: ProgressBlock | null;
   searchProgress?: ProgressBlock | null;
 }
 
-export default function ProgressLog({ logs, status, currentPhase, totalProgress, phaseProgress, connProgress, searchProgress }: Props) {
+export default function ProgressLog({ logs, status, currentPhase, totalProgress, connProgress, searchProgress }: Props) {
   const ref = useRef<HTMLPreElement>(null);
   useEffect(() => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight; }, [logs]);
 
@@ -46,14 +45,6 @@ export default function ProgressLog({ logs, status, currentPhase, totalProgress,
           </span>
         )}
       </div>
-
-      {/* ── Phase progress bar ── */}
-      {typeof phaseProgress === 'number' && phaseProgress > 0 && currentPhase && (
-        <div style={{ fontSize: '0.8rem', color: '#888', marginTop: 4, marginLeft: 4 }}>
-          当前阶段 {phaseProgress}%
-          <progress value={phaseProgress} max={100} style={{ marginLeft: 6, verticalAlign: 'middle', height: 6, width: 80 }} />
-        </div>
-      )}
 
       {/* ── Connectivity / Search progress ── */}
       {connProgress && connProgress.total > 0 && (

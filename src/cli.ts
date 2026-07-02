@@ -24,10 +24,11 @@ program
   .command('process')
   .description('完整处理流程：清洗、分类、校验、去重、输出')
   .argument('<input>', '输入 JSON 文件路径')
+  .option('--extra-input <paths...>', '额外输入文件（跨文件合并去重）', undefined)
   .option('-o, --out <dir>', '输出目录', './output')
   .option('--online', '启用在线连通性和搜索校验', false)
   .option('--no-online', '禁用在线校验')
-  .option('--dedupe <level>', '去重级别: none | exact | url | conservative | host | aggressive', 'conservative')
+  .option('--dedupe <level>', '去重级别: none | exact | url | conservative | host | aggressive | rule-fingerprint', 'conservative')
   .option('--group-mode <mode>', '分组写入模式: overwrite | append | preserve | category-first | report-only', 'category-first')
   .option('--name-mode <mode>', '名称清洗模式: zh-only | loose', 'loose')
   .option('--concurrency <n>', '并发数', '16')
@@ -48,17 +49,25 @@ program
   .option('--strict', '输出一致性检查失败时以非零退出码退出', false)
   .option('--validate-mode <mode>', '批量深度校验模式: fast | standard | deep (默认不启用)', '')
   .option('--batch-concurrency <n>', '批量校验并发数', '8')
+  .option('--filter-dead', '根据名称/分组关键词过滤死源', false)
+  .option('--clean-legado', '快捷模式: --online --dedupe rule-fingerprint --filter-dead（一键清洗至 Legado 可导入状态）', false)
   .action(async (input: string, options: Record<string, string | boolean>) => {
-    const dedupe = String(options.dedupe);
+    const cleanLegado = Boolean(options.cleanLegado);
+    const dedupe = cleanLegado ? 'rule-fingerprint' : String(options.dedupe);
     const groupMode = String(options.groupMode);
     const nameMode = String(options.nameMode);
     const format = String(options.format);
 
     await processSources({
       inputPath: input,
+      inputPaths: (() => {
+        const extra = options.extraInput;
+        if (Array.isArray(extra) && extra.length > 0) return extra as string[];
+        return undefined;
+      })(),
       outDir: String(options.out),
-      online: Boolean(options.online),
-      dedupeLevel: (['none', 'exact', 'url', 'conservative', 'host', 'aggressive'] as const).includes(dedupe as never)
+      online: cleanLegado || Boolean(options.online),
+      dedupeLevel: (['none', 'exact', 'url', 'conservative', 'host', 'aggressive', 'rule-fingerprint'] as const).includes(dedupe as never)
         ? dedupe as never
         : 'conservative',
       groupMode: (['overwrite', 'append', 'report-only', 'preserve', 'category-first'] as const).includes(groupMode as never)
@@ -75,6 +84,7 @@ program
       outputFormat: (['pretty', 'minified'] as const).includes(format as never) ? format as never : 'pretty',
       keepDisabled: Boolean(options.keepDisabled),
       onlyEnabled: Boolean(options.onlyEnabled),
+      filterDead: cleanLegado || Boolean(options.filterDead),
       includeNonHttp: Boolean(options.includeNonHttp),
       keepLatinWhenNeeded: Boolean(options.keepLatinWhenNeeded),
       allowRiskyDedupe: Boolean(options.allowRiskyDedupe),

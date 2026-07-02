@@ -58,9 +58,32 @@ class JobStore {
     job.progress = message;
   }
 
+  // Phase → base weight map for smooth total-progress across ALL pipeline stages.
+  // Each phase starts at a specific "base" % and online sub-phases refine within their range.
+  private static PHASE_BASE: Record<string, number> = {
+    '启动中': 0,
+    '读取输入文件': 3,
+    '名称清洗': 10,
+    'URL 规范化': 17,
+    '分类': 24,
+    '结构校验': 31,
+    '在线验证': 38,
+    '评分': 76,
+    '去重': 82,
+    '批量深度校验': 86,
+    'Legado 兼容性检查': 93,
+    '输出写入': 96,
+  };
+
   setPhase(id: string, phase: string): void {
     const job = this.jobs.get(id);
-    if (job) { job.phase = phase; job.progress = phase; job.logs.push(`▶ ${phase}`); }
+    if (!job) return;
+    job.phase = phase; job.progress = phase; job.logs.push(`▶ ${phase}`);
+    // Advance totalProgress to this phase's base weight (covers ALL stages)
+    const base = JobStore.PHASE_BASE[phase];
+    if (base !== undefined) {
+      job.totalProgress = Math.max(job.totalProgress, base);
+    }
   }
 
   updateProgress(id: string, label: 'connectivity' | 'search' | 'batch', done: number, total: number): void {
@@ -71,7 +94,19 @@ class JobStore {
     else if (label === 'search') { job.searchDone = done; job.searchTotal = total; }
     else if (label === 'batch') { job.batchDone = done; job.batchTotal = total; }
     job.phaseProgress = percent;
-    job.totalProgress = Math.min(99, 50 + Math.round(percent * 0.4));
+
+    // Refine totalProgress within the current phase's sub-range
+    // '在线验证': connectivity→[38,55]  search→[55,74]
+    // '批量深度校验': batch→[86,92]
+    const subRanges: Record<string, [number, number]> = {
+      connectivity: [38, 55],
+      search: [55, 74],
+      batch: [86, 92],
+    };
+    const [lo, hi] = subRanges[label] ?? [0, 99];
+    const refined = lo + Math.round((percent / 100) * (hi - lo));
+    // Use max() so totalProgress never regresses (e.g. setPhase may have advanced past sub-range)
+    job.totalProgress = Math.max(job.totalProgress, refined);
   }
 
   setResultDir(id: string, absDir: string): void {

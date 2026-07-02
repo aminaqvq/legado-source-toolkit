@@ -233,3 +233,73 @@ export async function checkConnectivity(
 
   return { status: 'CONNECT_ERROR', detail: `All retries exhausted: ${lastError}`, headerStatus: hdr() };
 }
+
+// ── Host-level connectivity cache ──
+
+const connectivityCache = new Map<string, ConnectivityResult>();
+
+/**
+ * Reset the connectivity check cache. Call between runs to avoid stale data.
+ */
+export function resetConnectivityCache(): void {
+  connectivityCache.clear();
+}
+
+/**
+ * Check HTTP connectivity with host-level caching.
+ * If the same host was already checked in this run, returns the cached result
+ * (saving one HTTP request per unique host — useful when many sources share
+ * a site like biquge.com / xx.com).
+ */
+export async function checkConnectivityCached(
+  source: BookSource,
+  options: OnlineCheckOptions = {},
+): Promise<ConnectivityResult> {
+  const url = source.bookSourceUrl;
+  if (!url) return checkConnectivity(source, options);
+
+  // Non-HTTP sources are non-cacheable
+  if (!/^https?:\/\//i.test(url)) return checkConnectivity(source, options);
+
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const cached = connectivityCache.get(host);
+    if (cached) {
+      return { ...cached, detail: `${cached.detail} (cached from same host)` };
+    }
+    const result = await checkConnectivity(source, options);
+    connectivityCache.set(host, result);
+    return result;
+  } catch {
+    // If URL parsing fails, fall through to normal check
+    return checkConnectivity(source, options);
+  }
+}
+
+// ── Search validation cache (per URL) ──
+
+const searchCache = new Map<string, import('../types/book-source.js').SearchStatus>();
+
+/**
+ * Check search URL with caching. Returns cached result if the same URL was
+ * already checked in this run.
+ */
+export async function checkSearchUrlCached(
+  source: import('../types/book-source.js').BookSource,
+  analysisGroup: import('../types/book-source.js').CategoryLabel,
+  options: { timeout?: number } = {},
+): Promise<{ status: import('../types/book-source.js').SearchStatus; detail: string }> {
+  const searchUrl = source.searchUrl;
+  if (!searchUrl) {
+    return { status: 'SEARCH_FAILED' as import('../types/book-source.js').SearchStatus, detail: 'No searchUrl' };
+  }
+  const cacheKey = `${searchUrl}::${analysisGroup}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached) {
+    return { status: cached, detail: '(cached from same searchUrl)' };
+  }
+  const { checkSearchUrl } = await import('./validate-search.js');
+  const result = await checkSearchUrl(source, analysisGroup, options);
+  searchCache.set(cacheKey, result.status);
+  return result;
+}

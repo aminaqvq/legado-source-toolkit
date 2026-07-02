@@ -71,6 +71,30 @@ export const QUALITY_MARKERS = new Set([
   '维护中',
 ]);
 
+/**
+ * Keywords that indicate a source is likely dead (found in name or group).
+ * Sources matching these should be excluded from cleaned output.
+ */
+export const DEAD_SOURCE_KEYWORDS = [
+  '失效', '已失效', '校验超时', '维护中', '暂不可用',
+  '已关闭', '已停止', '已停用', '已下线',
+  '停更', '已停更', '停止更新', '断更',
+  '过期', '已过期', '域名过期',
+  '跑路', '关站', '打不开',
+  'dead', 'die', 'down', 'offline',
+];
+
+/** Regex patterns for dead source detection in group field */
+export const DEAD_GROUP_PATTERNS = [
+  /失效/i,
+  /校验超时/i,
+  /dead/i,
+  /过期/i,
+  /停更/i,
+  /已关闭/i,
+  /已停止/i,
+];
+
 // ── Classification keywords ──
 
 export const COMIC_KEYWORDS = [

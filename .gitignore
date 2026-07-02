@@ -9,6 +9,7 @@ coverage/
 
 # ── Generated output directories ──
 output-*
+output/
 uploads/
 reports/
 
@@ -26,10 +27,17 @@ reports/
 .DS_Store
 Thumbs.db
 
-# ── Cache ──
+# ── Cache / debug artifacts ──
 .cache/
 .vite/
 .turbo/
+.playwright-mcp/
+
+# ── Input data files ──
+bookSource_*.json
+
+# ── Generated docs ──
+legado-toolkit-homepage.md
 
 # ── IDE / tools ──
 .codegraph/

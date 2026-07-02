@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { BookSource, DedupeLevel } from '../types/book-source.js';
 import type { SourceAnalysis, DuplicateGroup, FieldDiffSummary } from '../types/analysis.js';
 import { getHostKey, getUrlKey } from './normalize-url.js';
@@ -179,6 +180,45 @@ function buildFieldDiff(
   };
 }
 
+/**
+ * Generate a rule fingerprint hash from a book source's rule fields.
+ * Normalizes rule strings (trim, sort keys) so formatting differences don't
+ * cause false negatives. Returns hex hash, or null if no rules exist.
+ */
+function getRuleFingerprint(source: BookSource): string | null {
+  const rules: Record<string, unknown> = {};
+
+  if (source.ruleSearch) rules.ruleSearch = source.ruleSearch;
+  if (source.ruleBookInfo) rules.ruleBookInfo = source.ruleBookInfo;
+  if (source.ruleToc) rules.ruleToc = source.ruleToc;
+  if (source.ruleContent) rules.ruleContent = source.ruleContent;
+  if (source.searchUrl) rules.searchUrl = source.searchUrl;
+  if (source.exploreUrl) rules.exploreUrl = source.exploreUrl;
+  if (source.loginUrl) rules.loginUrl = source.loginUrl;
+  if (source.loginCheckJs) rules.loginCheckJs = source.loginCheckJs;
+  if (source.jsLib) rules.jsLib = source.jsLib;
+
+  if (Object.keys(rules).length === 0) return null;
+
+  // Stable serialization: sort keys, trim strings
+  const normalize = (val: unknown): unknown => {
+    if (typeof val === 'string') return val.trim();
+    if (Array.isArray(val)) return val.map(normalize);
+    if (val !== null && typeof val === 'object') {
+      const sorted: Record<string, unknown> = {};
+      for (const k of Object.keys(val).sort()) {
+        sorted[k] = normalize((val as Record<string, unknown>)[k]);
+      }
+      return sorted;
+    }
+    return val;
+  };
+
+  const normalized = normalize(rules);
+  const json = JSON.stringify(normalized);
+  return createHash('sha256').update(json).digest('hex').slice(0, 16);
+}
+
 function getDedupeKey(
   source: BookSource,
   analysis: SourceAnalysis,
@@ -226,6 +266,10 @@ function getDedupeKey(
       const host = getHostKey(url);
       const name = analysis.cleanedName || source.bookSourceName || '';
       return host && name ? `${host}::${name.toLowerCase()}` : host;
+    }
+
+    case 'rule-fingerprint': {
+      return getRuleFingerprint(source);
     }
 
     default:
@@ -293,6 +337,7 @@ function getDedupeReason(level: DedupeLevel): string {
     case 'conservative': return 'conservative: same normalized URL + category + type';
     case 'host': return 'same host (host-level dedup)';
     case 'aggressive': return 'aggressive: same host + name';
+    case 'rule-fingerprint': return 'rule-fingerprint: identical rule set hash';
     default: return 'unknown';
   }
 }

@@ -151,6 +151,8 @@ export interface BatchValidationSummary {
 
 export interface ProcessOptions {
   inputPath: string;
+  /** Additional input files to merge and dedupe across (used with inputPath) */
+  inputPaths?: string[];
   outDir: string;
   online: boolean;
   dedupeLevel: DedupeLevel;
@@ -164,6 +166,7 @@ export interface ProcessOptions {
   outputFormat: 'pretty' | 'minified';
   keepDisabled: boolean;
   onlyEnabled: boolean;
+  filterDead?: boolean;
   includeNonHttp: boolean;
   keepLatinWhenNeeded: boolean;
   allowRiskyDedupe: boolean;

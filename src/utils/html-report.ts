@@ -229,3 +229,115 @@ function escHtml(s: string | null | undefined): string {
   if (!s) return '';
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+
+/**
+ * Render a Legado-focused "Pre-Flight" report — concise, action-oriented summary
+ * that tells the user exactly what will be imported into Legado.
+ */
+export function renderLegadoPreFlight(report: ProcessReport): string {
+  const { summary, sources } = report;
+  const keptSources = sources.filter((s) => s.kept);
+
+  const usableCount = summary.output.availabilityCounts['usable'] || 0;
+  const probablyUsable = summary.output.availabilityCounts['probably_usable'] || 0;
+  const totalOutput = summary.output.total;
+
+  const safeImport = usableCount + probablyUsable;
+  const needsReview = (summary.output.availabilityCounts['complex_unverified'] || 0)
+    + (summary.output.availabilityCounts['login_related'] || 0)
+    + (summary.output.availabilityCounts['needs_login'] || 0);
+  const deadCount = (summary.output.availabilityCounts['dead'] || 0)
+    + (summary.output.availabilityCounts['timeout'] || 0)
+    + (summary.output.availabilityCounts['forbidden'] || 0)
+    + (summary.input.availabilityCounts['invalid'] || 0);
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>Legado Pre-Flight — 导入前检查报告</title>
+<style>
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:800px;margin:0 auto;padding:20px;background:#f5f5f5;color:#333}
+  h1{color:#1a73e8;border-bottom:2px solid #1a73e8;padding-bottom:8px}
+  .summary{background:#fff;border-radius:12px;padding:20px;margin:16px 0;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .summary h2{margin-top:0;color:#333}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:16px 0}
+  .stat{background:#e8f0fe;border-radius:8px;padding:12px;text-align:center}
+  .stat .num{font-size:28px;font-weight:700;color:#1a73e8}
+  .stat .label{font-size:13px;color:#555;margin-top:4px}
+  .stat.good{background:#e6f4ea}.stat.good .num{color:#137333}
+  .stat.warn{background:#fef7e0}.stat.warn .num{color:#ea8600}
+  .stat.bad{background:#fce8e6}.stat.bad .num{color:#c5221f}
+  .status{display:inline-block;padding:8px 20px;border-radius:20px;font-weight:700;font-size:16px;margin:8px 0}
+  .status.ready{background:#e6f4ea;color:#137333}
+  .status.caution{background:#fef7e0;color:#ea8600}
+  .status.fail{background:#fce8e6;color:#c5221f}
+  ul{line-height:1.8;padding-left:20px}
+  li{color:#444}
+  .tip{background:#e8f0fe;border-left:4px solid #1a73e8;padding:12px 16px;border-radius:0 8px 8px 0;margin:12px 0}
+  .footer{margin-top:24px;font-size:12px;color:#888;text-align:center}
+</style></head>
+<body>
+<h1>🚀 Legado Pre-Flight</h1>
+<p>此报告显示当前处理结果导入 Legado 后的预期状态。</p>
+
+<div class="summary">
+  <h2>📊 导入概览</h2>
+  <div class="grid">
+    <div class="stat"><div class="num">${totalOutput}</div><div class="label">将导入源数</div></div>
+    <div class="stat good"><div class="num">${safeImport}</div><div class="label">可直接使用</div></div>
+    <div class="stat warn"><div class="num">${needsReview}</div><div class="label">需人工复核</div></div>
+    <div class="stat bad"><div class="num">${deadCount}</div><div class="label">已排除（不可用）</div></div>
+    <div class="stat"><div class="num">${summary.removed.duplicateCount}</div><div class="label">去重移除</div></div>
+  </div>
+
+  <div class="status ${safeImport >= totalOutput * 0.5 ? 'ready' : 'caution'}">
+    ${safeImport >= totalOutput * 0.5 ? '✅ Legado 导入准备就绪' : '⚠️ 建议先复核不可用源'}
+  </div>
+</div>
+
+<div class="summary">
+  <h2>📁 可用性明细</h2>
+  <ul>
+    <li><strong>usable</strong>: ${usableCount} 个 — 可直接在 Legado 中使用</li>
+    <li><strong>probably_usable</strong>: ${probablyUsable} 个 — 大概率可用，建议抽查</li>
+    <li><strong>complex_unverified</strong>: ${summary.output.availabilityCounts['complex_unverified'] || 0} 个 — 含复杂 JS，需在 Legado App 内实测</li>
+    <li><strong>needs_login</strong>: ${(summary.output.availabilityCounts['login_related'] || 0) + (summary.output.availabilityCounts['needs_login'] || 0)} 个 — 需要登录</li>
+    <li><strong>已排除（dead/timeout/forbidden/invalid）</strong>: ${deadCount} 个</li>
+  </ul>
+</div>
+
+${summary.batchValidation ? `
+<div class="summary">
+  <h2>🔬 批量深度校验</h2>
+  <div class="grid">
+    <div class="stat good"><div class="num">${summary.batchValidation.pass}</div><div class="label">全部通过</div></div>
+    <div class="stat warn"><div class="num">${summary.batchValidation.partialPass}</div><div class="label">部分通过</div></div>
+    <div class="stat bad"><div class="num">${summary.batchValidation.fail}</div><div class="label">失败</div></div>
+  </div>
+</div>` : ''}
+
+<div class="summary">
+  <h2>📄 输出文件说明</h2>
+  <ul>
+    <li><code>legado-import-ready.json</code> — <strong>直接导入 Legado</strong>（字段已校验、元数据已剥离）</li>
+    <li><code>cleaned-sources.json</code> — 含分析元数据的完整输出</li>
+    <li><code>reports/report.html</code> — 完整处理报告（含过滤/搜索）</li>
+  </ul>
+</div>
+
+<div class="summary">
+  <h2>💡 使用建议</h2>
+  <div class="tip">
+    <strong>推荐操作：</strong><br>
+    1. 将 <code>legado-import-ready.json</code> 导入 Legado App<br>
+    2. 先在 App 中搜索一本小说验证可用性<br>
+    3. 对标记为 <strong>complex_unverified</strong> 的源，在 App 内实测<br>
+    4. 定期重新运行本工具更新书源状态
+  </div>
+</div>
+
+<div class="footer">
+  由 LS-Toolkit v1.6.0 生成 · ${new Date(summary.generatedAt).toLocaleString('zh-CN')}
+</div>
+</body>
+</html>`;
+}

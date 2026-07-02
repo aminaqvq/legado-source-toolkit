@@ -39,11 +39,16 @@ LS-Toolkit 是一个本地运行的工具集，用于处理 [Legado / 开源阅�
 | ✅ **结构校验** | 检查必填字段是否完整：名称、URL、搜索规则、详情规则、目录规则、正文规则 |
 | 🌐 **在线验证** | 可选启用。包含连通性检查 + 搜索 URL 验证，全部带有 SSRF 防护 |
 | ⭐ **质量评分** | 正负分系统，覆盖可用性、规则完整性、响应速度、更新时间等 |
-| 🔄 **多级去重** | 支持六种级别：none → exact → url → conservative → host → aggressive |
+| 🔄 **多级去重** | 支持七种级别：none → exact → url → conservative → host → aggressive → rule-fingerprint |
 | ⚠️ **风险审计** | 脏名称、分组冲突、cleaned/groups 差异、结构性无效、不可用源等 |
 | ✅ **输出一致性验收** | 自动校验 cleaned-sources.json 与 groups/*.json 之间的一致性 |
 | 📊 **结果报告** | JSON / CSV / HTML 三种格式的处理报告 |
-| 🖥️ **Web GUI** | 11 个功能页面，实时处理进度展示，摘要卡片 |
+| 🗑️ **死源过滤** | 按名称/分组关键词自动标记并过滤失效源，支持自定义关键词库 |
+| 🧩 **规则指纹去重** | 对规则字段（search/bookInfo/toc/content）进行 SHA256 指纹哈希，规则完全一致的源自动去重 |
+| 📦 **跨文件合并** | `--extra-input` 支持多文件合并去重，适合分批次导出的书源整理 |
+| 🧪 **Legado 兼容性校验** | 自动检查并修复书源字段的 Legado 兼容性问题，输出 `legado-import-ready.json` |
+| ⚡ **一键清洗模式** | `--clean-legado` 快捷组合：在线验证 + 规则指纹去重 + 死源过滤，一步到位 |
+| 🖥️ **Web GUI** | 12 个功能页面，实时处理进度展示，摘要卡片，分组导航 |
 | ⌨️ **CLI** | 5 个命令行子命令（inspect / validate / process / clean-name / split），适合脚本集成 |
 
 ---
@@ -153,6 +158,44 @@ pnpm dev process samples/sample.json --online --validate-mode deep --batch-concu
 
 ---
 
+## v1.7 Clean & Pre-Flight
+
+v1.7 新增一键清洗管道、规则指纹去重、死源过滤、Legado 兼容性校验和跨文件合并能力，大幅简化从原始书源到 Legado 可导入格式的流程。
+
+### 新增功能
+
+| 功能 | 说明 |
+|------|------|
+| **`--clean-legado` 一键清洗** | 快捷组合开关：同时启用 `--online` + `--dedupe rule-fingerprint` + `--filter-dead`，一步输出 `legado-import-ready.json` |
+| **`rule-fingerprint` 去重级别** | 对 ruleSearch / ruleBookInfo / ruleToc / ruleContent 等规则字段进行 SHA256 指纹哈希（16 位），规则完全一致即视为重复，不受 URL/名称差异影响 |
+| **`--filter-dead` 死源过滤** | 根据书源名称和分组中的关键词（失效/停更/过期/dead/down 等）自动过滤死源，支持自定义关键词 |
+| **`--extra-input <paths>` 跨文件合并** | 指定多个附加输入文件，所有文件合并后统一去重，索引自动重基以保证唯一性 |
+| **Legado 兼容性检查** | 自动验证每个书源字段是否符合 Legado 的预期 schema，支持自动修复常见问题（如非法字符、字段类型不匹配） |
+| **`legado-import-ready.json`** | 清理完成后额外输出一个已剥离审计元字段的纯净版 JSON，可直接导入 Legado |
+| **`legado-preflight.html`** | 生成 Legado Pre-Flight 检查报告，清晰展示兼容性问题和修复情况 |
+| **Host 级连通性缓存** | `checkConnectivityCached` 对同一 Host 仅做一次 HTTP 请求，后续同 Host 源直接复用缓存结果，大量源验证时显著提速 |
+
+### 使用方式
+
+```bash
+# 一键清洗：在线验证 + 规则指纹去重 + 死源过滤
+pnpm dev process samples/sample.json --clean-legado
+
+# 跨文件合并去重
+pnpm dev process main.json --extra-input extra1.json extra2.json --dedupe rule-fingerprint
+
+# 仅过滤死源（不做在线验证）
+pnpm dev process samples/sample.json --filter-dead --no-online --dedupe conservative
+```
+
+> 💡 `--clean-legado` 等效于同时设置 `--online --dedupe rule-fingerprint --filter-dead`，且可与其他选项叠加使用（如 `--clean-legado --validate-mode fast`）。
+>
+> `legado-import-ready.json` 自动移除 audit 元字段（originalIndex / originalName / cleanedName / finalCategory 等），为 Legado 导入做最终清洁。
+>
+> Host 级缓存降低重复请求：同一 Host 的多个源仅第一次触发真实 HTTP 请求，后续走缓存，适合处理成百上千条书源。
+
+---
+
 ## 适用场景
 
 - 维护大规模书源集合（几百到几千条）
@@ -206,6 +249,9 @@ pnpm dev process samples/sample.json --out ./output --no-online --dedupe conserv
 
 # 带在线验证的处理
 pnpm dev process samples/sample.json --out ./output --online --dedupe conservative
+
+# 一键清洗模式（在线验证 + 规则指纹去重 + 死源过滤）
+pnpm dev process samples/sample.json --clean-legado
 ```
 
 ---
@@ -268,11 +314,11 @@ pnpm web:dev
 
 ### 页面说明
 
-Web GUI 包含以下 11 个页面：
+Web GUI 包含以下 12 个页面：
 
 | 页面 | 用途 | 用户何时使用 | 需要输入 | 输出内容 |
 |------|------|-------------|---------|---------|
-| 🏠 **首页** | API 状态检查、快捷入口、最近处理结果摘要 | 启动后首先看到 | 无 | API 在线状态、快速操作按钮 |
+| 🏠 **首页** | API 状态检查、快捷入口（分组导航）、最近处理结果摘要 | 启动后首先看到 | 无 | API 在线状态、分组的快速操作按钮 |
 | 📤 **上传书源** | 上传 JSON 文件，审查文件概况，预览前 N 条数据 | 开始处理之前 | 选择或拖拽 JSON 文件（最大 50MB） | 文件概况卡片（总数、重复 Host、非 HTTP 源等）、前 5 条预览表格 |
 | 🔍 **概览审查** | 快速统计书源类型/分组/Host/JS 分布 | 上传后了解文件构成 | 已上传或输入的本地文件路径 | 统计分析数据 |
 | ⚡ **处理运行** | 配置参数并执行完整处理流程，实时查看进度 | 核心操作页面 | 输入文件路径、输出目录、处理参数 | 实时日志、阶段时间线、进度条、摘要卡片、下载链接 |
@@ -283,6 +329,7 @@ Web GUI 包含以下 11 个页面：
 | 🔗 **URL 规范化** | 查看 URL 规范化状态和警告 | 审查 URL 处理结果 | 结果目录 | URL 状态、规范化警告 |
 | ✅ **验收中心** | 输出一致性检查结果 | 验证输出是否正确 | 结果目录 | 一致性检查通过/失败详情 |
 | 📋 **审计中心** | 综合审计报告，多标签页查看各项问题 | 深度审计 | 结果目录 | 总览、一致性、脏名称、分组冲突、差异、去重风险、结构无效、不可用源 |
+| 🐛 **单源调试** | 单源链式校验（search→bookInfo→toc→content） | 排查单源规则问题 | 粘贴书源 JSON + 可选搜索关键词 | 搜索结果表、目录表、正文预览、网络请求详情 |
 
 > **注意事项**：
 > - 上传预览只会读取文件的前 N 条（默认 5 条，最多 50 条），不会下载整个文件
@@ -338,5 +385,31 @@ pnpm dev validate samples/sample.json --online --concurrency 16 --timeout 8000
 **`process`** — 完整处理流程（核心命令）：
 
 ```bash
-pnpm dev process samples/sample.json --out ./output --no-online --dedupe conservative --group-mode category-first --concurrency 16
+# 基本离线处理
+pnpm dev process samples/sample.json --out ./output --no-online --dedupe conservative --group-mode category-first
+
+# 规则指纹去重
+pnpm dev process samples/sample.json --dedupe rule-fingerprint
+
+# 跨文件合并去重
+pnpm dev process main.json --extra-input extra1.json extra2.json --dedupe conservative
+
+# 过滤死源（根据名称/分组关键词）
+pnpm dev process samples/sample.json --filter-dead --no-online
+
+# 一键清洗（在线 + 规则指纹去重 + 死源过滤）
+pnpm dev process samples/sample.json --clean-legado
 ```
+
+### 新增 `process` 选项（v1.7）
+
+| 选项 | 说明 |
+|------|------|
+| `--dedupe rule-fingerprint` | 规则指纹去重：对 ruleSearch/ruleBookInfo/ruleToc/ruleContent 等字段进行 SHA256 指纹哈希，规则完全一致即去重 |
+| `--extra-input <paths...>` | 附加输入文件，与主文件合并后统一去重，索引自动重基 |
+| `--filter-dead` | 根据名称/分组关键词自动过滤死源（失效/停更/过期/dead/down 等） |
+| `--clean-legado` | 一键清洗快捷模式：等效 `--online --dedupe rule-fingerprint --filter-dead`，同时输出 `legado-import-ready.json` |
+
+> ⚠️ `rule-fingerprint` 去重级别仅比较规则字段的哈希值，不比较 URL 或名称。适合规则完全复制的场景（如同一站点的不同镜像源）。
+>
+> `--extra-input` 的索引跨文件唯一：合并时自动重基 analysis index，确保多文件间无索引冲突。

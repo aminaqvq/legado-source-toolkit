@@ -28,6 +28,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sa
 /* Sidebar */
 .sidebar { width: var(--sidebar-width); background: var(--card-bg); border-right: 1px solid var(--border); padding: 1.25rem 0.75rem; display: flex; flex-direction: column; gap: 2px; position: fixed; top: 0; bottom: 0; left: 0; overflow-y: auto; }
 .sidebar h1 { font-size: 1.05rem; margin-bottom: 0.75rem; color: var(--primary); text-align: center; }
+.nav-group { margin-bottom: 4px; }
+.nav-group + .nav-group { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.nav-group-label { font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-secondary); padding: 0 0.7rem; margin-bottom: 2px; }
 .backend-status { font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 0.75rem; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.5rem; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-secondary); }
 .dot.checking { background: var(--warning); } .dot.online { background: var(--success); } .dot.offline { background: var(--danger); }
@@ -47,6 +50,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sa
 button { padding: 0.45rem 0.9rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); cursor: pointer; font-size: 0.85rem; transition: all 0.12s; }
 button:hover { background: #f1f5f9; }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.55; cursor: not-allowed; background: #e9ecef; }
+input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn-primary { background: var(--primary); color: white; border-color: var(--primary); font-weight: 600; padding: 0.55rem 1.4rem; }
 .btn-primary:hover { background: var(--primary-dark); }
 .btn-primary:disabled { background: #93c5fd; }
@@ -78,6 +83,8 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .dashboard-page h1 { font-size: 1.5rem; margin-bottom: 0.3rem; }
 .dashboard-page .subtitle { color: var(--text-secondary); margin-bottom: 1rem; }
 .api-badge { font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 1.5rem; display: flex; align-items: center; gap: 0.4rem; }
+.quick-action-sections { display: flex; flex-direction: column; gap: 1rem; margin-bottom: 1.5rem; }
+.quick-action-group-label { font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.4rem; }
 .quick-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6rem; margin-bottom: 1.5rem; }
 .action-card { display: flex; flex-direction: column; align-items: center; gap: 0.25rem; padding: 1rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); cursor: pointer; transition: all 0.12s; font-size: 0.85rem; text-align: center; }
 .action-card:hover { border-color: var(--primary); box-shadow: 0 2px 6px rgba(59,130,246,0.12); }

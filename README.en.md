@@ -39,11 +39,16 @@ All operations run locally — no data is uploaded to third-party servers. Onlin
 | ✅ **Structure Validation** | Checks required fields: name, URL, search, book info, TOC, content rules |
 | 🌐 **Online Validation** | Opt-in connectivity check + search URL verification (SSRF protected) |
 | ⭐ **Quality Scoring** | +/- scoring system covering availability, rule completeness, response time |
-| 🔄 **Multi-level Dedup** | none → exact → url → conservative → host → aggressive |
+| 🔄 **Multi-level Dedup** | none → exact → url → conservative → host → aggressive → rule-fingerprint |
 | ⚠️ **Risk Auditing** | Dirty names, group conflicts, cleaned/groups diffs, structural invalids |
 | ✅ **Output Consistency Check** | Auto-verifies cleaned-sources.json against groups/*.json |
 | 📊 **Reports** | JSON / CSV / HTML format reports |
-| 🖥️ **Web GUI** | 11 pages with real-time progress and summary cards |
+| 🗑️ **Dead Source Filter** | Auto-filter dead sources by name/group keywords, customizable keyword lists |
+| 🧩 **Rule Fingerprint Dedup** | SHA256 fingerprint of rule fields (search/bookInfo/toc/content) — identical rules = duplicate |
+| 📦 **Cross-file Merge** | `--extra-input` merges multiple files with unified dedup, auto-rebases indices |
+| 🧪 **Legado Compatibility Check** | Auto-validate & fix fields for Legado import; outputs `legado-import-ready.json` |
+| ⚡ **One-click Clean Mode** | `--clean-legado` shortcut: online + rule-fingerprint dedup + dead filter |
+| 🖥️ **Web GUI** | 12 pages with grouped nav, real-time progress, and summary cards |
 | ⌨️ **CLI** | 5 subcommands (inspect / validate / process / clean-name / split) |
 
 ---
@@ -154,6 +159,46 @@ pnpm dev process samples/sample.json --online --validate-mode deep --batch-concu
 
 ---
 
+## v1.7 Clean & Pre-Flight
+
+v1.7 adds one-click cleaning pipeline, rule-fingerprint dedup, dead source filtering, Legado compatibility validation, and cross-file merging — greatly simplifying the path from raw book sources to Legado-importable format.
+
+### New Features
+
+| Feature | Description |
+|---------|-------------|
+| **`--clean-legado` one-click clean** | Shorthand: enables `--online` + `--dedupe rule-fingerprint` + `--filter-dead` simultaneously; outputs `legado-import-ready.json` |
+| **`rule-fingerprint` dedup level** | SHA256 fingerprint (16 hex chars) of ruleSearch / ruleBookInfo / ruleToc / ruleContent — identical rule sets are deduplicated regardless of URL/name differences |
+| **`--filter-dead` dead source filter** | Filters dead sources by keywords in name and group fields (失效/停更/dead/down/offline etc.), customizable |
+| **`--extra-input <paths>` cross-file merge** | Merge multiple input files with unified dedup; analysis indices are auto-rebased for uniqueness |
+| **Legado compatibility check** | Validates every source field against Legado's expected schema, auto-fixes common issues (invalid chars, type mismatches) |
+| **`legado-import-ready.json`** | Extra output with audit meta fields stripped — ready for direct Legado import |
+| **`legado-preflight.html`** | Legado Pre-Flight report showing compatibility issues and auto-fixes |
+| **Host-level connectivity cache** | `checkConnectivityCached` makes one HTTP request per unique host; subsequent sources sharing the same host reuse the cached result — significant speedup for large collections |
+
+### Usage
+
+```bash
+# One-click clean: online + rule-fingerprint dedup + dead filter
+pnpm dev process samples/sample.json --clean-legado
+
+# Cross-file merge dedup
+pnpm dev process main.json --extra-input extra1.json extra2.json --dedupe rule-fingerprint
+
+# Dead filter only (offline)
+pnpm dev process samples/sample.json --filter-dead --no-online --dedupe conservative
+```
+
+> 💡 `--clean-legado` is equivalent to `--online --dedupe rule-fingerprint --filter-dead` and can be combined with other options (e.g. `--clean-legado --validate-mode fast`).
+>
+> `legado-import-ready.json` automatically strips audit meta fields (originalIndex / originalName / cleanedName / finalCategory etc.) for a clean Legado import.
+>
+> Host-level cache avoids redundant HTTP requests — only the first source per host triggers a real request, ideal for processing hundreds or thousands of sources.
+
+---
+
+## Use Cases
+
 - Maintaining large book source collections (hundreds to thousands)
 - Periodic source cleaning and deduplication
 - Reorganizing sources by category (novel, comic, audio, etc.)
@@ -204,6 +249,9 @@ pnpm dev process samples/sample.json --out ./output --no-online --dedupe conserv
 
 # Processing with online validation
 pnpm dev process samples/sample.json --out ./output --online --dedupe conservative
+
+# One-click clean mode (online + rule-fingerprint dedup + dead filter)
+pnpm dev process samples/sample.json --clean-legado
 ```
 
 ---
@@ -262,11 +310,11 @@ The frontend dev server supports HMR (hot module replacement) and proxies `/api/
 
 > **Note**: The main Web UI address is **5173**, not 5178. Port 5178 is the backend API.
 
-### GUI Pages (11 pages)
+### GUI Pages (12 pages)
 
 | Page | Purpose | When to Use | Input Required | Output |
 |------|---------|-------------|---------------|--------|
-| 🏠 **Dashboard** | API status, quick actions, recent results | First page you see | None | API status, action buttons |
+| 🏠 **Dashboard** | API status, grouped quick actions, recent results | First page you see | None | API status, grouped action buttons |
 | 📤 **Upload** | Upload JSON files, inspect overview, preview first N items | Before processing | JSON file (max 50MB) | Summary cards, preview table |
 | 🔍 **Inspect** | Quick stats on type/group/host/JS distribution | After upload | File path | Analysis data |
 | ⚡ **Process** | Configure and run full pipeline with live progress | Core operation | File path, output dir, options | Logs, timeline, progress bars, summary, download links |
@@ -277,6 +325,7 @@ The frontend dev server supports HMR (hot module replacement) and proxies `/api/
 | 🔗 **URL Normalization** | View URL status and warnings | Reviewing URLs | Result directory | URL statuses, warnings |
 | ✅ **Consistency** | Output consistency check results | Verifying output | Result directory | Pass/fail details |
 | 📋 **Audit Center** | Full audit report with multiple tabs | Deep auditing | Result directory | Overview, consistency, dirty names, group mismatches, diffs, dup risks, structural invalids, unavailable |
+| 🐛 **Single Source Debug** | Chain validation (search→bookInfo→toc→content) | Troubleshooting single source | Paste source JSON + optional keyword | Search results, TOC, content preview, network traces |
 
 > **Notes**:
 > - Upload preview only reads the first N items (default 5, max 50) — it does not download the full file
@@ -332,8 +381,34 @@ pnpm dev validate samples/sample.json --online --concurrency 16 --timeout 8000
 **`process`** — Full processing pipeline (core command):
 
 ```bash
-pnpm dev process samples/sample.json --out ./output --no-online --dedupe conservative --group-mode category-first --concurrency 16
+# Basic offline processing
+pnpm dev process samples/sample.json --out ./output --no-online --dedupe conservative --group-mode category-first
+
+# Rule fingerprint dedup
+pnpm dev process samples/sample.json --dedupe rule-fingerprint
+
+# Cross-file merge dedup
+pnpm dev process main.json --extra-input extra1.json extra2.json --dedupe conservative
+
+# Dead source filter
+pnpm dev process samples/sample.json --filter-dead --no-online
+
+# One-click clean (online + rule-fingerprint dedup + dead filter)
+pnpm dev process samples/sample.json --clean-legado
 ```
+
+### New `process` Options (v1.7)
+
+| Option | Description |
+|--------|-------------|
+| `--dedupe rule-fingerprint` | Rule-fingerprint dedup: SHA256 hash of ruleSearch/ruleBookInfo/ruleToc/ruleContent; identical rules = duplicate |
+| `--extra-input <paths...>` | Additional input files to merge with the main file; indices auto-rebased for uniqueness |
+| `--filter-dead` | Auto-filter dead sources by name/group keywords (失效/停更/dead/down/offline etc.) |
+| `--clean-legado` | One-click shortcut: equivalent to `--online --dedupe rule-fingerprint --filter-dead`; also outputs `legado-import-ready.json` |
+
+> ⚠️ `rule-fingerprint` only compares rule field hashes, not URL or name. Suitable for sources with identical rules (e.g., mirror sites of the same service).
+>
+> `--extra-input` auto-rebases analysis indices across files to prevent index conflicts.
 
 **`clean-name`** — Name cleaning only:
 

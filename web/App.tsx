@@ -16,19 +16,32 @@ import DebugPage from './pages/DebugPage';
 
 type Page = 'dashboard'|'upload'|'inspect'|'process'|'results'|'sources'|'duplicates'|'namecleaning'|'urlnormalization'|'consistency'|'audit'|'debug';
 
-const NAV_ITEMS: { page: Page; label: string; icon: string }[] = [
-  { page: 'dashboard', label: '首页', icon: '🏠' },
-  { page: 'upload', label: '上传书源', icon: '📤' },
-  { page: 'inspect', label: '概览审查', icon: '🔍' },
-  { page: 'process', label: '处理运行', icon: '⚡' },
-  { page: 'results', label: '结果查看', icon: '📊' },
-  { page: 'sources', label: '书源列表', icon: '📋' },
-  { page: 'duplicates', label: '去重风险', icon: '🔄' },
-  { page: 'namecleaning', label: '名称清洗', icon: '🏷️' },
-  { page: 'urlnormalization', label: 'URL 规范化', icon: '🔗' },
-  { page: 'consistency', label: '验收中心', icon: '✅' },
-  { page: 'audit', label: '审计中心', icon: '📋' },
-  { page: 'debug', label: '单源调试', icon: '🐛' },
+interface NavItem { page: Page; label: string; icon: string }
+interface NavGroup { label: string; items: NavItem[] }
+
+const NAV_GROUPS: NavGroup[] = [
+  { label: '首页', items: [
+    { page: 'dashboard', label: '首页', icon: '🏠' },
+  ]},
+  { label: '处理流水线', items: [
+    { page: 'upload',   label: '上传书源', icon: '📤' },
+    { page: 'inspect',  label: '概览审查', icon: '🔍' },
+    { page: 'process',  label: '处理运行', icon: '⚡' },
+    { page: 'results',  label: '结果查看', icon: '📊' },
+  ]},
+  { label: '清洗与校验', items: [
+    { page: 'namecleaning',    label: '名称清洗',    icon: '🏷️' },
+    { page: 'urlnormalization', label: 'URL 规范化', icon: '🔗' },
+    { page: 'duplicates',      label: '去重风险',    icon: '🔄' },
+    { page: 'consistency',     label: '验收中心',    icon: '✅' },
+  ]},
+  { label: '审计与浏览', items: [
+    { page: 'sources', label: '书源列表', icon: '📋' },
+    { page: 'audit',   label: '审计中心', icon: '📋' },
+  ]},
+  { label: '工具', items: [
+    { page: 'debug', label: '单源调试', icon: '🐛' },
+  ]},
 ];
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: Error | null }> {
@@ -69,10 +82,15 @@ function App() {
           <span className={`dot ${backendStatus}`}></span>
           {backendStatus === 'checking' ? '检查中...' : backendStatus === 'online' ? 'API 在线' : 'API 离线'}
         </div>
-        {NAV_ITEMS.map(item => (
-          <button key={item.page} className={currentPage === item.page ? 'active' : ''} onClick={() => nav(item.page)}>
-            {item.icon} {item.label}
-          </button>
+        {NAV_GROUPS.map(group => (
+          <div key={group.label} className="nav-group">
+            <div className="nav-group-label">{group.label}</div>
+            {group.items.map(item => (
+              <button key={item.page} className={currentPage === item.page ? 'active' : ''} onClick={() => nav(item.page)}>
+                {item.icon} {item.label}
+              </button>
+            ))}
+          </div>
         ))}
         <div style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border, #333)' }}>
           <button style={{ fontSize: '0.75rem', opacity: 0.6, background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', padding: '4px 8px' }}
