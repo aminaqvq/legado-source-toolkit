@@ -462,16 +462,33 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     }
   }
 
+  // ═══ Pass 3: Finalize assessment with identity collision info ═══
+  setPhase('最终决议');
+  for (const assessment of assessments) {
+    const info = collisionMap.get(assessment.index);
+    finalizeAssessmentWithIdentity(assessment, info);
+  }
+
+  // Derive kept/removedReason from final disposition (single source of truth)
+  for (let i = 0; i < analyses.length; i++) {
+    const assessment = assessments[i];
+    if (assessment) {
+      const d = assessment.disposition;
+      if (d === 'hard-invalid' || d === 'duplicate-variant') {
+        analyses[i].kept = false;
+        analyses[i].removedReason = `Disposition: ${d} — ${assessment.dispositionReasons.join('; ')}`;
+      }
+    }
+  }
+
   const keptAnalyses = analyses.filter((a) => a.kept);
   const finalSources: BookSource[] = keptAnalyses.map((a) => {
-    const src = { ...sources[a.index] }; // shallow clone so we can mutate
+    const src = { ...sources[a.index] };
     src.bookSourceName = a.cleanedName || src.bookSourceName;
     src.bookSourceGroup = a.finalGroup;
-    // Only write normalized URL if safe
     if (options.writeNormalizedUrl && a.normalizedUrl && a.urlStatus === 'VALID_HTTP') {
       src.bookSourceUrl = a.normalizedUrl;
     }
-    // ── Tracking fields for audit / traceability ──
     if (options.writeMeta) {
       (src as Record<string, unknown>)['originalIndex'] = a.index;
       (src as Record<string, unknown>)['originalName'] = a.originalName;
@@ -499,25 +516,6 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   } else {
     success('Legado compatibility: all sources clean');
     log('✓ Legado 兼容性: 全部通过');
-  }
-
-  // ═══ Pass 3: Finalize assessment with identity collision info ═══
-  setPhase('最终决议');
-  for (const assessment of assessments) {
-    const info = collisionMap.get(assessment.index);
-    finalizeAssessmentWithIdentity(assessment, info);
-  }
-
-  // Derive kept/removedReason from final disposition (single source of truth)
-  for (let i = 0; i < analyses.length; i++) {
-    const assessment = assessments[i];
-    if (assessment) {
-      const d = assessment.disposition;
-      if (d === 'hard-invalid' || d === 'duplicate-variant') {
-        analyses[i].kept = false;
-        analyses[i].removedReason = `Disposition: ${d} — ${assessment.dispositionReasons.join('; ')}`;
-      }
-    }
   }
 
   // Build unified assessment summary
