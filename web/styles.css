@@ -137,6 +137,14 @@ tr:hover { background: #f8fafc; }
 .tl-step.failed .tl-dot { background: var(--danger); }
 .log-panel { background: #1e293b; color: #e2e8f0; padding: 0.75rem; border-radius: var(--radius); font-size: 0.82rem; max-height: 250px; overflow-y: auto; line-height: 1.5; margin: 0; }
 
+/* Segmented progress bar */
+.segmented-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; background: #e2e8f0; padding: 1px; }
+.segmented-bar-segment { height: 100%; border-radius: 3px; transition: background-color 0.4s ease, transform 0.2s ease; min-width: 4px; }
+.segmented-bar-segment.seg-pending { background: #cbd5e1; }
+.segmented-bar-segment.seg-done { background: #22c55e; }
+.segmented-bar-segment.seg-active { background: #3b82f6; animation: seg-pulse 1.5s infinite; }
+@keyframes seg-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.6; } }
+
 /* Bar chart */
 .bar-chart { margin: 0.5rem 0; }
 .bar-row { display: flex; align-items: center; gap: 0.6rem; margin: 0.35rem 0; }

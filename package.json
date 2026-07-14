@@ -29,13 +29,17 @@
     "web:dev": "vite --host 127.0.0.1 --port 5173",
     "web:build": "vite build",
     "web:preview": "vite preview --host 127.0.0.1 --port 5173",
-    "verify": "pnpm typecheck && pnpm web:typecheck && pnpm lint && pnpm build && pnpm web:build && pnpm test"
+    "verify": "pnpm typecheck && pnpm web:typecheck && pnpm lint && pnpm build && pnpm web:build && pnpm test",
+    "release": "tsx src/cli.ts release",
+    "release:allow-dirty": "tsx src/cli.ts release --allow-dirty",
+    "release:verify": "tsx src/cli.ts verify"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.1",
     "@fastify/multipart": "^9.0.1",
     "@fastify/rate-limit": "^11.0.0",
-    "@fastify/static": "^8.0.2",
+    "@fastify/static": "^9.3.0",
+    "@xmldom/xmldom": "^0.9.10",
     "cheerio": "^1.2.0",
     "commander": "^12.1.0",
     "fastify": "^5.1.0",
@@ -43,16 +47,15 @@
     "jsonpath-plus": "^10.4.0",
     "p-limit": "^5.0.0",
     "picocolors": "^1.1.1",
-    "xmldom": "^0.6.0",
     "xpath": "^0.0.34",
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@playwright/test": "^1.61.1",
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^20.17.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@types/xmldom": "^0.1.34",
     "@typescript-eslint/eslint-plugin": "^8.60.1",
     "@typescript-eslint/parser": "^8.60.1",
     "@vitejs/plugin-react": "^4.3.4",
@@ -64,12 +67,17 @@
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.60.1",
     "vite": "^6.0.5",
-    "vitest": "^2.1.8"
+    "vitest": "^4.1.10"
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "packageManager": "pnpm@9.15.0",
+  "pnpm": {
+    "overrides": {
+      "undici": "7.28.0"
+    }
+  },
   "license": "MIT",
   "files": [
     "dist/",

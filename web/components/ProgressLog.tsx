@@ -13,6 +13,29 @@ const PHASES = [
   { id: 'consistency', label: '一致性验收' },
 ];
 
+/**
+ * Maps backend Chinese phase names to frontend phase IDs.
+ * Backend sends names like '读取输入文件' but frontend uses 'read'.
+ */
+const PHASE_NAME_MAP: Record<string, string> = {
+  '读取输入文件': 'read',
+  '名称清洗': 'names',
+  'URL 规范化': 'urls',
+  '分类': 'classify',
+  '结构校验': 'structure',
+  '在线验证': 'online',
+  '评分': 'score',
+  '去重': 'dedupe',
+  '输出写入': 'output',
+  '一致性验收': 'consistency',
+};
+
+/** Normalize a backend phase name to a frontend phase ID. */
+function toPhaseId(name: string | undefined): string | undefined {
+  if (!name) return undefined;
+  return PHASE_NAME_MAP[name] ?? name;
+}
+
 interface ProgressBlock {
   done: number;
   total: number;
@@ -23,14 +46,21 @@ interface Props {
   logs: string[];
   status: string;
   currentPhase?: string;
+  completedPhases?: string[];
   totalProgress?: number;
   connProgress?: ProgressBlock | null;
   searchProgress?: ProgressBlock | null;
 }
 
-export default function ProgressLog({ logs, status, currentPhase, totalProgress, connProgress, searchProgress }: Props) {
+export default function ProgressLog({ logs, status, currentPhase, completedPhases, totalProgress, connProgress, searchProgress }: Props) {
   const ref = useRef<HTMLPreElement>(null);
   useEffect(() => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight; }, [logs]);
+
+  // Normalize backend phase names to frontend IDs
+  const normCurrent = toPhaseId(currentPhase);
+  const normCompleted = (completedPhases ?? [])
+    .map(id => toPhaseId(id) ?? id)
+    .filter(Boolean);
 
   return (
     <div className="progress-log">
@@ -41,10 +71,29 @@ export default function ProgressLog({ logs, status, currentPhase, totalProgress,
         {typeof totalProgress === 'number' && totalProgress > 0 && (
           <span style={{ marginLeft: 12, fontSize: '0.85rem' }}>
             总体 {totalProgress}%
-            <progress value={totalProgress} max={100} style={{ marginLeft: 6, verticalAlign: 'middle', height: 8, width: 120 }} />
           </span>
         )}
       </div>
+
+      {/* ── Segmented progress bar ── */}
+      {typeof totalProgress === 'number' && totalProgress > 0 && (
+        <div className="segmented-bar" style={{ marginTop: 8 }}>
+          {PHASES.map((p) => {
+            const segWidth = 100 / PHASES.length;
+            let segClass = 'seg-pending';
+            if (normCompleted.includes(p.id)) segClass = 'seg-done';
+            else if (p.id === normCurrent) segClass = 'seg-active';
+            return (
+              <div
+                key={p.id}
+                className={`segmented-bar-segment ${segClass}`}
+                style={{ width: `${segWidth}%` }}
+                title={`${p.label}${normCompleted.includes(p.id) ? ' ✅' : p.id === normCurrent ? ' ▶ 进行中' : ''}`}
+              />
+            );
+          })}
+        </div>
+      )}
 
       {/* ── Connectivity / Search progress ── */}
       {connProgress && connProgress.total > 0 && (
@@ -64,9 +113,10 @@ export default function ProgressLog({ logs, status, currentPhase, totalProgress,
       <div className="timeline" style={{ marginTop: 12 }}>
         {PHASES.map(p => {
           let s: string = 'pending';
-          if (p.id === currentPhase) s = 'running';
+          if (normCompleted.includes(p.id)) s = 'success';
+          else if (p.id === normCurrent) { s = 'running'; }
           if (status === 'success') s = 'success';
-          if (status === 'failed' && p.id === currentPhase) s = 'failed';
+          if (status === 'failed' && p.id === normCurrent && !normCompleted.includes(p.id)) s = 'failed';
           return (
             <div key={p.id} className={`tl-step ${s}`}>
               <div className="tl-dot"></div>

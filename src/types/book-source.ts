@@ -76,6 +76,19 @@ export type ValidationStatus = 'STRUCTURE_OK' | 'STRUCTURE_WARN' | 'STRUCTURE_IN
 export type ConnectivityStatus = 'CONNECT_OK' | 'CONNECT_FORBIDDEN' | 'CONNECT_DEAD' | 'CONNECT_TIMEOUT' | 'CONNECT_ERROR' | 'NON_HTTP_SOURCE' | 'NOT_CHECKED';
 export type SearchStatus = 'SEARCH_HTTP_OK' | 'SEARCH_PARSE_OK' | 'SEARCH_RULE_LIKELY_OK' | 'SEARCH_TEMPLATE_COMPLEX' | 'SEARCH_COMPLEX_JS_SKIPPED' | 'SEARCH_SKIPPED_NON_HTTP' | 'SEARCH_SKIPPED_JS' | 'SEARCH_UNVERIFIED' | 'SEARCH_FAILED' | 'NOT_CHECKED';
 export type AvailabilityStatus = 'usable' | 'probably_usable' | 'needs_login' | 'login_related' | 'complex_unverified' | 'forbidden' | 'timeout' | 'dead' | 'invalid' | 'unknown';
+
+export type JsRequirement = 'none' | 'optional' | 'core' | 'network';
+
+export interface JsAssessment {
+  hasJs: boolean;
+  locations: string[];
+  features: string[];
+  requirements: { core: boolean; network: boolean; auth: boolean; optional: boolean };
+  highestRequirement: 'none' | 'optional' | 'auth' | 'core' | 'network';
+  skippedBySafeMode: boolean;
+  scanTruncated: boolean;
+  scanWarnings: string[];
+}
 export type ClassificationConfidence = 'high' | 'medium' | 'low' | 'conflict';
 export type NameMode = 'zh-only' | 'loose';
 export type DedupeLevel = 'none' | 'exact' | 'url' | 'conservative' | 'host' | 'aggressive' | 'rule-fingerprint';

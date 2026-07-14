@@ -27,8 +27,11 @@ export interface JobStatus {
   completedAt?: string;
   result?: unknown;
   error?: string;
+  errorCode?: string;
+  errorDetails?: Record<string, unknown>;
   logs?: string[];
   phase?: string;
+  completedPhases?: string[];
   totalProgress?: number;
   phaseProgress?: number;
   connProgress?: { done: number; total: number; percent: number };
@@ -40,6 +43,7 @@ export interface JobStatus {
 
 export interface ProcessFormOptions {
   inputPath: string;
+  inputPaths?: string[];
   outDir: string;
   online: boolean;
   dedupeLevel: string;
@@ -245,4 +249,57 @@ export interface ResultsListEntry {
   name: string;
   path: string;
   summary?: ProcessSummary;
+}
+
+// ── Fetch URLs types ──
+
+export interface FetchUrlItemResult {
+  requestedUrl: string;
+  attempted: boolean;
+  success: boolean;
+  redirected: boolean;
+  redirectCount: number;
+  resolvedUrl?: string;
+  status?: number;
+  contentType?: string | null;
+  jsonOk: boolean;
+  sourceCount: number;
+  errorCode?: string;
+  error?: string;
+  errorDetails?: Record<string, unknown>;
+}
+
+export interface FetchUrlsSummary {
+  inputCount: number;
+  uniqueCount: number;
+  attempted: number;
+  succeeded: number;
+  failed: number;
+  rawSourceCount: number;
+  mergedSourceCount: number;
+  duplicateCount: number;
+  conflictCount: number;
+}
+
+export interface FetchUrlsResponse {
+  items: FetchUrlItemResult[];
+  summary: FetchUrlsSummary;
+  conflicts: Array<{
+    dedupKey: string;
+    keptName: string;
+    removedName: string;
+    keptUrl: string;
+    removedUrl: string;
+    fieldDiffs: string[];
+    resolution: string;
+  }>;
+  partialSuccess?: boolean;
+  /** Reference to the persisted merged input file (absent if all URLs failed). */
+  inputArtifact?: {
+    uploadId: string;
+    path: string;
+    name: string;
+    size: number;
+    sourceCount: number;
+  };
 }

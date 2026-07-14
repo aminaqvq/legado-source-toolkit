@@ -1,3 +1,10 @@
+/**
+ * validate-online.ts — Online connectivity validation for book sources.
+ *
+ * Uses the unified SSRF-safe secure-http-client for all outbound requests.
+ * Exports backward-compatible wrappers: isPrivateIP, isSafeURL, checkConnectivity.
+ */
+
 import type { BookSource, ConnectivityStatus } from '../types/book-source.js';
 import { isHttpUrl } from './normalize-url.js';
 import { parseHeaderField } from '../utils/safe-json.js';
@@ -6,7 +13,13 @@ import {
   DEFAULT_RETRY,
   DEFAULT_USER_AGENT,
 } from '../constants/defaults.js';
-import dns from 'node:dns/promises';
+import {
+  classifyIP,
+  isIpSafe,
+  parseSecureUrl,
+  resolveAndClassify,
+  secureFetch,
+} from './secure-http-client.js';
 
 export interface OnlineCheckOptions {
   timeout?: number;
@@ -23,14 +36,18 @@ export interface ConnectivityResult {
   headerStatus?: 'none' | 'parsed' | 'invalid';
 }
 
-// ── SSRF protection ──
+// ── SSRF protection (backward-compatible wrappers) ──
 
 const PRIVATE_RANGES = [
-  { start: BigInt('0x7F000000'), end: BigInt('0x7FFFFFFF') },        // 127.0.0.0/8
-  { start: BigInt('0x0A000000'), end: BigInt('0x0AFFFFFF') },        // 10.0.0.0/8
-  { start: BigInt('0xAC100000'), end: BigInt('0xAC1FFFFF') },        // 172.16.0.0/12
-  { start: BigInt('0xC0A80000'), end: BigInt('0xC0A8FFFF') },        // 192.168.0.0/16
-  { start: BigInt('0xA9FE0000'), end: BigInt('0xA9FEFFFF') },        // 169.254.0.0/16
+  { start: BigInt('0x00000000'), end: BigInt('0x00FFFFFF') },
+  { start: BigInt('0x7F000000'), end: BigInt('0x7FFFFFFF') },
+  { start: BigInt('0x0A000000'), end: BigInt('0x0AFFFFFF') },
+  { start: BigInt('0x64400000'), end: BigInt('0x647FFFFF') },
+  { start: BigInt('0xAC100000'), end: BigInt('0xAC1FFFFF') },
+  { start: BigInt('0xC0A80000'), end: BigInt('0xC0A8FFFF') },
+  { start: BigInt('0xA9FE0000'), end: BigInt('0xA9FEFFFF') },
+  { start: BigInt('0xE0000000'), end: BigInt('0xEFFFFFFF') },
+  { start: BigInt('0xF0000000'), end: BigInt('0xFFFFFFFF') },
 ];
 
 function ipToBigInt(ip: string): bigint {
@@ -38,17 +55,25 @@ function ipToBigInt(ip: string): bigint {
   return (BigInt(parts[0]) << 24n) | (BigInt(parts[1]) << 16n) | (BigInt(parts[2]) << 8n) | BigInt(parts[3]);
 }
 
+/**
+ * Backward-compatible isPrivateIP.  Prefer classifyIP() from secure-http-client.ts.
+ * This wrapper delegates to the unified classifier for IPv6 ranges (which the
+ * old string-based code could not handle correctly) and falls back to the IPv4
+ * table for pure-IPv4 strings.
+ */
 export function isPrivateIP(ip: string): boolean {
-  if (ip === '::1' || ip === '0:0:0:0:0:0:0:1') return true;
-  if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // fc00::/7
-  if (!ip.includes(':')) {
-    // IPv4
-    const num = ipToBigInt(ip);
-    return PRIVATE_RANGES.some((r) => num >= r.start && num <= r.end);
-  }
-  return false;
+  const category = classifyIP(ip);
+  return category !== 'public' && category !== 'unknown';
 }
 
+/**
+ * Backward-compatible isSafeURL.  Uses resolveAndClassify for DNS resolution,
+ * eliminating the old TOCTOU window (the old code resolved DNS with dns/promises
+ * then called fetch() separately, allowing DNS rebinding between the two).
+ *
+ * IMPORTANT: isSafeURL only classifies addresses — it does NOT bind the connection.
+ * For full SSRF protection use secureFetch() directly.
+ */
 export async function isSafeURL(urlStr: string, allowPrivate: boolean): Promise<{ safe: boolean; error?: string }> {
   try {
     const u = new URL(urlStr);
@@ -56,15 +81,10 @@ export async function isSafeURL(urlStr: string, allowPrivate: boolean): Promise<
     if (hostname === 'localhost' || hostname.endsWith('.local')) {
       return { safe: allowPrivate, error: 'localhost/private hostname blocked' };
     }
-    const [v4, v6] = await Promise.all([
-      dns.resolve4(hostname).catch(() => [] as string[]),
-      dns.resolve6(hostname).catch(() => [] as string[]),
-    ]);
-    const addrs = [...v4.map(a => ({ address: a })), ...v6.map(a => ({ address: a }))];
-    for (const addr of addrs) {
-      if (isPrivateIP(addr.address)) {
-        return { safe: allowPrivate, error: `Private IP ${addr.address} blocked for ${hostname}` };
-      }
+    const dnsHostname = hostname.replace(/^\[/, '').replace(/\]$/, '');
+    const result = await resolveAndClassify(dnsHostname, allowPrivate);
+    if (!result.ok) {
+      return { safe: false, error: result.error };
     }
     return { safe: true };
   } catch {
@@ -90,10 +110,11 @@ export function filterCustomHeaders(raw: Record<string, string>): Record<string,
   return cleaned;
 }
 
+// ── Connectivity check ──
+
 /**
- * Check HTTP connectivity of a book source URL.
+ * Check HTTP connectivity of a book source URL using the unified SSRF-safe client.
  * Does NOT attempt to bypass Cloudflare, CAPTCHA, or login walls.
- * Includes SSRF protection, header whitelist, and response body limit.
  */
 export async function checkConnectivity(
   source: BookSource,
@@ -119,14 +140,6 @@ export async function checkConnectivity(
     return { status: 'NON_HTTP_SOURCE', detail: `Not an HTTP/HTTPS URL: ${url ?? 'undefined'}`, headerStatus: hdr() };
   }
 
-  // SSRF check
-  if (!options.allowPrivateNetwork) {
-    const safety = await isSafeURL(url!, false);
-    if (!safety.safe) {
-      return { status: 'CONNECT_ERROR', detail: `SSRF blocked: ${safety.error}`, headerStatus: hdr() };
-    }
-  }
-
   const timeout = options.timeout ?? DEFAULT_TIMEOUT;
   const maxRetries = options.retry ?? DEFAULT_RETRY;
   const userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
@@ -143,89 +156,58 @@ export async function checkConnectivity(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const startTime = Date.now();
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-      let response: Response;
-      try {
-        response = await fetch(url!, { method: 'GET', headers, signal: controller.signal, redirect: 'manual' });
-      } finally {
-        clearTimeout(timeoutId);
-      }
-
-      // Follow redirects manually with SSRF re-check at each hop (max 5 redirects)
-      let redirectCount = 0;
-      const MAX_REDIRECTS = 5;
-      while ((response.status === 301 || response.status === 302 || response.status === 307 || response.status === 308) && redirectCount < MAX_REDIRECTS) {
-        const location = response.headers.get('location');
-        if (!location) break;
-        const redirectUrl = new URL(location, url!).toString();
-        if (!options.allowPrivateNetwork) {
-          const redirectSafety = await isSafeURL(redirectUrl, false);
-          if (!redirectSafety.safe) {
-            return { status: 'CONNECT_ERROR', detail: `SSRF blocked on redirect: ${redirectSafety.error}`, headerStatus: hdr() };
-          }
-        }
-        const timeoutId2 = setTimeout(() => controller.abort(), timeout);
-        try {
-          response = await fetch(redirectUrl, { method: 'GET', headers, signal: controller.signal, redirect: 'manual' });
-        } finally {
-          clearTimeout(timeoutId2);
-        }
-        redirectCount++;
-      }
-
+      const result = await secureFetch(url!, {
+        timeout,
+        connectTimeout: timeout,
+        idleTimeout: timeout,
+        maxBodyBytes: 256 * 1024,
+        maxRedirects: 5,
+        userAgent,
+        headers,
+        allowPrivate: !!options.allowPrivateNetwork,
+      });
       const responseTime = Date.now() - startTime;
-      // Read max 256KB to avoid memory pressure
-      const bodyChunks: Uint8Array[] = [];
-      const reader = response.body?.getReader();
-      if (reader) {
-        let totalRead = 0;
-        const MAX_BYTES = 256 * 1024;
-        try {
-          while (totalRead < MAX_BYTES) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            bodyChunks.push(value);
-            totalRead += value.length;
-          }
-        } finally { reader.releaseLock(); }
+
+      if (result.error && !result.status) {
+        // Connection-level failure
+        lastError = result.error;
+        if (result.error.includes('timeout') || result.error.includes('timeout')) {
+          if (attempt < maxRetries) continue;
+          return { status: 'CONNECT_TIMEOUT', detail: `Timeout after ${timeout}ms (${maxRetries + 1} attempt(s))`, headerStatus: hdr() };
+        }
+        if (result.error.includes('ENOTFOUND') || result.error.includes('DNS') || result.error.includes('getaddrinfo')) {
+          return { status: 'CONNECT_ERROR', detail: `DNS resolution failed: ${result.error}`, headerStatus: hdr() };
+        }
+        if (result.error.includes('ECONNREFUSED') || result.error.includes('ECONNRESET') || result.error.includes('TLS') || result.error.includes('certificate')) {
+          return { status: 'CONNECT_ERROR', detail: `Connection error: ${result.error}`, headerStatus: hdr() };
+        }
+        if (attempt < maxRetries) continue;
+        return { status: 'CONNECT_ERROR', detail: `Error: ${result.error}`, headerStatus: hdr() };
       }
 
       // Status classification
-      if (response.status >= 200 && response.status < 300) {
-        return { status: 'CONNECT_OK', detail: `HTTP ${response.status}`, statusCode: response.status, responseTimeMs: responseTime, headerStatus: hdr() };
+      const status = result.status;
+      if (status >= 200 && status < 300) {
+        return { status: 'CONNECT_OK', detail: `HTTP ${status}`, statusCode: status, responseTimeMs: responseTime, headerStatus: hdr() };
       }
-      if (response.status === 301 || response.status === 302 || response.status === 307 || response.status === 308) {
-        return { status: 'CONNECT_OK', detail: `HTTP ${response.status} redirect`, statusCode: response.status, responseTimeMs: responseTime, headerStatus: hdr() };
+      if ([301, 302, 307, 308].includes(status)) {
+        return { status: 'CONNECT_OK', detail: `HTTP ${status} redirect`, statusCode: status, responseTimeMs: responseTime, headerStatus: hdr() };
       }
-      if (response.status === 401 || response.status === 403) {
-        return { status: 'CONNECT_FORBIDDEN', detail: `HTTP ${response.status} — access forbidden/unauthorized`, statusCode: response.status, responseTimeMs: responseTime, headerStatus: hdr() };
+      if (status === 401 || status === 403) {
+        return { status: 'CONNECT_FORBIDDEN', detail: `HTTP ${status} — access forbidden/unauthorized`, statusCode: status, responseTimeMs: responseTime, headerStatus: hdr() };
       }
-      if (response.status === 404 || response.status === 410) {
-        return { status: 'CONNECT_DEAD', detail: `HTTP ${response.status} — resource not found`, statusCode: response.status, responseTimeMs: responseTime, headerStatus: hdr() };
+      if (status === 404 || status === 410) {
+        return { status: 'CONNECT_DEAD', detail: `HTTP ${status} — resource not found`, statusCode: status, responseTimeMs: responseTime, headerStatus: hdr() };
       }
-      if (response.status === 429) {
-        return { status: 'CONNECT_ERROR', detail: `HTTP 429 — rate limited`, statusCode: response.status, responseTimeMs: responseTime, headerStatus: hdr() };
+      if (status === 429) {
+        return { status: 'CONNECT_ERROR', detail: `HTTP 429 — rate limited`, statusCode: status, responseTimeMs: responseTime, headerStatus: hdr() };
       }
-      if (response.status >= 500) {
-        return { status: 'CONNECT_ERROR', detail: `HTTP ${response.status} — server error`, statusCode: response.status, responseTimeMs: responseTime, headerStatus: hdr() };
+      if (status >= 500) {
+        return { status: 'CONNECT_ERROR', detail: `HTTP ${status} — server error`, statusCode: status, responseTimeMs: responseTime, headerStatus: hdr() };
       }
-      // 300-399 (not redirect), 402, 405-428, 430-499
-      return { status: 'CONNECT_OK', detail: `HTTP ${response.status}`, statusCode: response.status, responseTimeMs: responseTime, headerStatus: hdr() };
+      return { status: 'CONNECT_OK', detail: `HTTP ${status}`, statusCode: status, responseTimeMs: responseTime, headerStatus: hdr() };
     } catch (err: unknown) {
       lastError = err instanceof Error ? err.message : String(err);
-
-      if (lastError.includes('abort') || lastError.includes('AbortError') || lastError.includes('timeout')) {
-        if (attempt < maxRetries) continue;
-        return { status: 'CONNECT_TIMEOUT', detail: `Timeout after ${timeout}ms (${maxRetries + 1} attempt(s))`, headerStatus: hdr() };
-      }
-      if (lastError.includes('ENOTFOUND') || lastError.includes('DNS') || lastError.includes('getaddrinfo')) {
-        return { status: 'CONNECT_ERROR', detail: `DNS resolution failed: ${lastError}`, headerStatus: hdr() };
-      }
-      if (lastError.includes('ECONNREFUSED') || lastError.includes('ECONNRESET') || lastError.includes('TLS') || lastError.includes('certificate')) {
-        return { status: 'CONNECT_ERROR', detail: `Connection error: ${lastError}`, headerStatus: hdr() };
-      }
       if (attempt < maxRetries) continue;
       return { status: 'CONNECT_ERROR', detail: `Error: ${lastError}`, headerStatus: hdr() };
     }
@@ -238,19 +220,10 @@ export async function checkConnectivity(
 
 const connectivityCache = new Map<string, ConnectivityResult>();
 
-/**
- * Reset the connectivity check cache. Call between runs to avoid stale data.
- */
 export function resetConnectivityCache(): void {
   connectivityCache.clear();
 }
 
-/**
- * Check HTTP connectivity with host-level caching.
- * If the same host was already checked in this run, returns the cached result
- * (saving one HTTP request per unique host — useful when many sources share
- * a site like biquge.com / xx.com).
- */
 export async function checkConnectivityCached(
   source: BookSource,
   options: OnlineCheckOptions = {},
@@ -258,7 +231,6 @@ export async function checkConnectivityCached(
   const url = source.bookSourceUrl;
   if (!url) return checkConnectivity(source, options);
 
-  // Non-HTTP sources are non-cacheable
   if (!/^https?:\/\//i.test(url)) return checkConnectivity(source, options);
 
   try {
@@ -271,7 +243,6 @@ export async function checkConnectivityCached(
     connectivityCache.set(host, result);
     return result;
   } catch {
-    // If URL parsing fails, fall through to normal check
     return checkConnectivity(source, options);
   }
 }
@@ -280,10 +251,6 @@ export async function checkConnectivityCached(
 
 const searchCache = new Map<string, import('../types/book-source.js').SearchStatus>();
 
-/**
- * Check search URL with caching. Returns cached result if the same URL was
- * already checked in this run.
- */
 export async function checkSearchUrlCached(
   source: import('../types/book-source.js').BookSource,
   analysisGroup: import('../types/book-source.js').CategoryLabel,

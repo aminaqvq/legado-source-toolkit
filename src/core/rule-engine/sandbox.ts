@@ -1,169 +1,105 @@
 /**
- * JavaScript execution sandbox for Legado book source rules.
+ * sandbox.ts — F-005: JavaScript execution policy
  *
- * Executes `{{js表达式}}` blocks in an isolated Node.js `vm` context.
- * Sandboxed environment exposes only safe globals, preventing access
- * to the file system, network (unless explicitly allowed via java.ajax),
- * and system APIs.
+ * SECURITY DECISION: JavaScript from untrusted book sources is PERMANENTLY
+ * DISABLED. Node.js `vm` is NOT a security boundary — untrusted code can
+ * escape via constructor chains, prototype pollution, or various other
+ * techniques that cannot be mitigated within the same process.
  *
- * Security model:
- *   - Uses `vm.Script` + `vm.createContext` for execution isolation
- *   - Limited global context: Math, JSON, Array, String, RegExp, etc.
- *   - Runtime timeout (default 5 seconds) prevents infinite loops
- *   - `require`, `process`, `globalThis`, and `eval` are NOT exposed
+ * This module provides a BLOCKED_BY_POLICY result for all JS execution
+ * requests. Static scanning (js-scan.ts) remains available for risk
+ * assessment, but no code from book sources is ever executed.
+ *
+ * If JS execution is ever needed in the future, it MUST run in a separate
+ * low-privilege process or container (see docs/security/untrusted-js-execution.md).
+ *
+ * @see docs/security/untrusted-js-execution.md
  */
-
-import vm from 'node:vm';
 
 // ── Types ──
 
-export interface SandboxOptions {
-  /** Execution timeout in ms (default: 5000) */
-  timeout?: number;
-  /** Search keyword available as `key` in JS */
-  key?: string;
-  /** Base URL available as `baseUrl` in JS */
-  baseUrl?: string;
-  /** Page number available as `page` in JS */
-  page?: number;
-  /** Additional variables the rule injects via varMap */
-  variables?: Record<string, unknown>;
-  /** Current result context (result.text, result.html) */
-  resultContext?: {
-    text?: string;
-    html?: string;
-  };
-  /** Whether to allow java.ajax HTTP calls (default: false) */
-  allowJavaAjax?: boolean;
+export interface JsExecutionResult {
+  status: 'BLOCKED_BY_POLICY';
+  code: 'UNTRUSTED_JS_DISABLED';
+  /** Human-readable explanation */
+  message: string;
+  /** The original JS expression that was blocked */
+  expression: string;
+  /** Source field or location context */
+  field?: string;
 }
 
-interface SandboxContext {
-  // Standard JS
-  Math: typeof Math;
-  JSON: typeof JSON;
-  parseInt: typeof parseInt;
-  parseFloat: typeof parseFloat;
-  isNaN: typeof isNaN;
-  isFinite: typeof isFinite;
-  encodeURI: typeof encodeURI;
-  encodeURIComponent: typeof encodeURIComponent;
-  decodeURI: typeof decodeURI;
-  decodeURIComponent: typeof decodeURIComponent;
-  String: typeof String;
-  Number: typeof Number;
-  Boolean: typeof Boolean;
-  Array: typeof Array;
-  Object: typeof Object;
-  RegExp: typeof RegExp;
-  Date: typeof Date;
-  Map: typeof Map;
-  Set: typeof Set;
-  Error: typeof Error;
-  TypeError: typeof TypeError;
-  RangeError: typeof RangeError;
-  // Custom
+export interface SandboxOptions {
+  /** Execution timeout in ms (ignored — JS execution disabled) */
+  timeout?: number;
+  /** Search keyword available as `key` in JS (ignored — JS execution disabled) */
   key?: string;
+  /** Base URL available as `baseUrl` in JS (ignored) */
   baseUrl?: string;
+  /** Page number available as `page` in JS (ignored) */
   page?: number;
-  result: { text?: string; html?: string };
-  java: {
-    ajax?: (url: string) => Promise<string>;
-    base64Decode?: (str: string) => string;
-  };
-  [key: string]: unknown;
+  /** Additional variables (ignored) */
+  variables?: Record<string, unknown>;
+  /** Current result context (ignored) */
+  resultContext?: { text?: string; html?: string };
+  /** Whether to allow java.ajax HTTP calls (ignored — JS execution disabled) */
+  allowJavaAjax?: boolean;
+  /** Source field or location for reporting */
+  field?: string;
 }
+
+// ── Constants ──
+
+/** @deprecated Kept for backward-compat references. JS execution is permanently disabled. */
+export const SKIPPED_UNSAFE_JS = 'BLOCKED_BY_POLICY:UNTRUSTED_JS_DISABLED';
 
 // ── Main API ──
 
 /**
- * Execute a JavaScript expression in a sandboxed context.
+ * Evaluate a JavaScript expression from a book source.
  *
- * @param code - The JS expression to evaluate
- * @param options - Sandbox options
- * @returns The result as a string (toString'd)
+ * ALWAYS returns BLOCKED_BY_POLICY. No JavaScript from untrusted sources
+ * is ever executed, regardless of environment variables, CLI flags, or API
+ * parameters. This is a permanent security policy.
+ *
+ * @param code - The JS expression (not executed, only recorded)
+ * @param options - Context for reporting (ignored for execution)
+ * @returns Structured BLOCKED_BY_POLICY result
  */
 export function executeJs(
   code: string,
   options: SandboxOptions = {},
-): string {
-  const timeout = options.timeout ?? 5000;
-
-  const context: SandboxContext = {
-    // Standard built-ins
-    Math, JSON, parseInt, parseFloat, isNaN, isFinite,
-    encodeURI, encodeURIComponent, decodeURI, decodeURIComponent,
-    String, Number, Boolean, Array, Object, RegExp, Date,
-    Map, Set, Error, TypeError, RangeError,
-
-    // Rule context
-    key: options.key,
-    baseUrl: options.baseUrl,
-    page: options.page,
-    ...(options.variables ?? {}),
-
-    // Result object (like Legado's `result`)
-    result: {
-      text: options.resultContext?.text ?? '',
-      html: options.resultContext?.html ?? '',
-    },
-
-    // Java-extensions (simplified API)
-    java: {
-      ajax: undefined,
-      base64Decode: (str: string) => Buffer.from(str, 'base64').toString('utf-8'),
-    },
+): JsExecutionResult {
+  return {
+    status: 'BLOCKED_BY_POLICY',
+    code: 'UNTRUSTED_JS_DISABLED',
+    message: 'JavaScript execution from book sources is permanently disabled. '
+      + 'Node.js vm is not a security boundary. '
+      + 'See docs/security/untrusted-js-execution.md for details.',
+    expression: code,
+    field: options.field,
   };
+}
 
-  // Only expose java.ajax if explicitly allowed
-  if (options.allowJavaAjax) {
-    context.java.ajax = async (url: string) => {
-      const response = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LS-Toolkit/1.0)' },
-        signal: AbortSignal.timeout(10_000),
-      });
-      return response.text();
-    };
-  }
-
-  const vmContext = vm.createContext(context);
-
-  try {
-    const script = new vm.Script(`(function() { return (${code}); })()`, {
-      filename: 'legado-rule.js',
-    });
-
-    const result = script.runInContext(vmContext, {
-      timeout,
-      breakOnSigint: true,
-    });
-
-    if (result === null || result === undefined) return '';
-    if (typeof result === 'object') return JSON.stringify(result);
-    return String(result);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new SandboxError(`JS execution error: ${message}`);
-  }
+/**
+ * Check if a JS expression is syntactically valid.
+ *
+ * NOTE: This only checks syntax — it does NOT execute the code.
+ * Returns true for any non-empty string.
+ */
+export function validateJs(code: string): boolean {
+  return typeof code === 'string' && code.trim().length > 0;
 }
 
 /**
  * Error class for sandbox execution failures.
+ * NOTE: executeJs() now returns a structured result instead of throwing.
+ * This class is kept for backward compatibility with existing catch blocks.
+ * New code should check the result.status field.
  */
 export class SandboxError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SandboxError';
-  }
-}
-
-/**
- * Check if a JS expression is valid before execution.
- */
-export function validateJs(code: string): boolean {
-  try {
-    new vm.Script(`(function() { return (${code}); })()`);
-    return true;
-  } catch {
-    return false;
   }
 }

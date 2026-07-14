@@ -295,19 +295,19 @@ function execJsOnNodes(
   segment: RuleSegment,
   ctx: ExecContext,
 ): ValueNode[] {
-  try {
-    const result = executeJs(segment.rule, {
-      key: ctx.options.key,
-      baseUrl: ctx.options.baseUrl,
-      page: ctx.options.page,
-      timeout: ctx.options.jsTimeout,
-      resultContext: { text: extractTextFromNodes(ctx), html: input },
-      variables: ctx.varMap,
-    });
-    return [{ raw: result, kind: 'string', text: result }];
-  } catch {
+  const result = executeJs(segment.rule, {
+    key: ctx.options.key,
+    baseUrl: ctx.options.baseUrl,
+    page: ctx.options.page,
+    timeout: ctx.options.jsTimeout,
+    resultContext: { text: extractTextFromNodes(ctx), html: input },
+    variables: ctx.varMap,
+  });
+  if (result.status === 'BLOCKED_BY_POLICY') {
+    ctx.logs.push(result.message);
     return [];
   }
+  return [{ raw: result as unknown as string, kind: 'string', text: result as unknown as string }];
 }
 
 function execTextOnNodes(

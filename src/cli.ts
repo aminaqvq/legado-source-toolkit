@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 import { Command } from 'commander';
 import { processSources } from './core/process.js';
-import { readBookSources } from './core/parse.js';
+import { readBookSources, readBookSourcesFromUrl } from './core/parse.js';
 import { cleanBookSourceName } from './core/clean-name.js';
 import { classifySource } from './core/classify.js';
 import { getHostKey } from './core/normalize-url.js';
 import { validateStructure } from './core/validate-structure.js';
 import { splitByCategory } from './core/split.js';
 import { writeJsonFile, ensureOutputDir } from './utils/fs.js';
-import { keyValue, heading } from './utils/logger.js';
+import { keyValue, heading, info, success, progress, warn } from './utils/logger.js';
+import { isRemoteUrl } from './core/fetch-remote.js';
 import { normalizeValidateMode } from './core/batch-validate.js';
+import { VERSION } from './constants/version.js';
 import path from 'node:path';
 
 const program = new Command();
@@ -17,13 +19,13 @@ const program = new Command();
 program
   .name('ls-tk')
   .description('Legado Source Toolkit — 书源 JSON 清洗、校验、分类、去重工具')
-  .version('1.2.0');
+  .version(VERSION);
 
 // ── process ──
 program
   .command('process')
   .description('完整处理流程：清洗、分类、校验、去重、输出')
-  .argument('<input>', '输入 JSON 文件路径')
+  .argument('<input>', '输入 JSON 文件路径 或 远程 URL（支持 http/https）')
   .option('--extra-input <paths...>', '额外输入文件（跨文件合并去重）', undefined)
   .option('-o, --out <dir>', '输出目录', './output')
   .option('--online', '启用在线连通性和搜索校验', false)
@@ -119,11 +121,13 @@ program
 program
   .command('inspect')
   .description('快速检查书源 JSON 概况')
-  .argument('<input>', '输入 JSON 文件路径')
-  .action((input: string) => {
+  .argument('<input>', '输入 JSON 文件路径 或 远程 URL')
+  .action(async (input: string) => {
     heading('Inspecting book sources');
 
-    const { sources } = readBookSources(input);
+    const { sources } = isRemoteUrl(input)
+      ? await readBookSourcesFromUrl(input)
+      : readBookSources(input);
 
     keyValue('Total sources', sources.length);
 
@@ -197,16 +201,19 @@ program
 program
   .command('validate')
   .description('仅校验书源（不清洗、不去重）')
-  .argument('<input>', '输入 JSON 文件路径')
-  .option('--online', '启用在线校验', false)
+  .argument('<input>', '输入 JSON 文件路径 或 远程 URL')
+  .option('--online', '启用在线校验（连通性 + 搜索验证）', false)
   .option('--concurrency <n>', '并发数', '16')
   .option('--timeout <ms>', '超时毫秒', '8000')
   .action(async (input: string, _options: Record<string, string | boolean>) => {
     heading('Validating book sources');
 
-    const { sources, analyses } = readBookSources(input);
+    const { sources, analyses } = isRemoteUrl(input)
+      ? await readBookSourcesFromUrl(input)
+      : readBookSources(input);
     const online = Boolean(_options.online);
 
+    // Structure validation
     const ok: string[] = [];
     const warn: string[] = [];
     const invalid: string[] = [];
@@ -225,14 +232,55 @@ program
       }
     }
 
-    // Online validation — structure-only via validate CLI; for full online use `process --online`
-    if (online) {
-      console.log('  ⚠ 在线验证仅在 `process --online` 中完整可用。`validate --online` 仅做结构校验。');
-    }
-
     keyValue('OK', ok.length);
     keyValue('Warnings', warn.length);
     keyValue('Invalid', invalid.length);
+
+    // Online validation
+    if (online) {
+      heading('Online validation');
+      const { default: pLimit } = await import('p-limit');
+      const limit = pLimit(parseInt(String(_options.concurrency), 10) || 16);
+      const timeout = parseInt(String(_options.timeout), 10) || 8000;
+
+      // Classify sources first (needed for search check)
+      for (let i = 0; i < analyses.length; i++) {
+        const cls = classifySource(sources[i], analyses[i]);
+        analyses[i].inferredGroup = cls.category;
+      }
+
+      const { checkConnectivity } = await import('./core/validate-online.js');
+      const { checkSearchUrl } = await import('./core/validate-search.js');
+
+      // Connectivity
+      info('Checking connectivity...');
+      let connOk = 0, connErr = 0;
+      const connTasks = analyses.map((a, i) =>
+        limit(async () => {
+          const r = await checkConnectivity(sources[i], { timeout });
+          if (r.status === 'CONNECT_OK') connOk++;
+          else connErr++;
+          progress(i + 1, analyses.length, 'Connectivity');
+        }),
+      );
+      await Promise.all(connTasks);
+      success(`Connectivity: ${connOk} OK, ${connErr} errors`);
+
+      // Search
+      info('Checking search...');
+      let searchOk = 0, searchFailed = 0, searchSkipped = 0;
+      const searchTasks = analyses.map((a, i) =>
+        limit(async () => {
+          const r = await checkSearchUrl(sources[i], a.inferredGroup, { timeout });
+          if (r.status === 'SEARCH_PARSE_OK' || r.status === 'SEARCH_HTTP_OK' || r.status === 'SEARCH_RULE_LIKELY_OK') searchOk++;
+          else if (r.status.startsWith('SEARCH_FAILED')) searchFailed++;
+          else searchSkipped++;
+          progress(i + 1, analyses.length, 'Search');
+        }),
+      );
+      await Promise.all(searchTasks);
+      success(`Search: ${searchOk} OK, ${searchFailed} failed, ${searchSkipped} skipped`);
+    }
 
     if (warn.length > 0) {
       heading('Warnings');
@@ -251,10 +299,12 @@ program
   .argument('<input>', '输入 JSON 文件路径')
   .option('-o, --out <file>', '输出文件路径', './output/cleaned-names.json')
   .option('--name-mode <mode>', '清洗模式: zh-only | loose', 'zh-only')
-  .action((input: string, options: Record<string, string>) => {
+  .action(async (input: string, options: Record<string, string>) => {
     heading('Cleaning book source names');
 
-    const { sources } = readBookSources(input);
+    const { sources } = isRemoteUrl(input)
+      ? await readBookSourcesFromUrl(input)
+      : readBookSources(input);
 
     for (const source of sources) {
       const result = cleanBookSourceName(source.bookSourceName ?? '', {
@@ -277,10 +327,12 @@ program
   .description('仅按分类拆分书源')
   .argument('<input>', '输入 JSON 文件路径')
   .option('-o, --out <dir>', '输出目录', './output/groups')
-  .action((input: string, options: Record<string, string>) => {
+  .action(async (input: string, options: Record<string, string>) => {
     heading('Splitting book sources by category');
 
-    const { sources, analyses } = readBookSources(input);
+    const { sources, analyses } = isRemoteUrl(input)
+      ? await readBookSourcesFromUrl(input)
+      : readBookSources(input);
 
     // Classify each source
     for (let i = 0; i < analyses.length; i++) {
@@ -314,7 +366,9 @@ program
     const { readBookSources } = await import('./core/parse.js');
     const srcIdx = parseInt(options.index || '0', 10);
 
-    const { sources } = readBookSources(input);
+    const { sources } = isRemoteUrl(input)
+      ? await readBookSourcesFromUrl(input)
+      : readBookSources(input);
     if (sources.length === 0) {
       console.error('Error: no book sources found in input');
       process.exit(1);
@@ -357,6 +411,140 @@ program
       // JSON format
       console.log(JSON.stringify(result, null, 2));
     }
+  });
+
+// ── fetch-url ──
+program
+  .command('fetch-url')
+  .description('从远程 URL 获取书源 JSON，支持多 URL、重定向跟踪、融合去重')
+  .argument('<urls...>', '一个或多个远程 URL，空格分隔或用引号包裹多行内容')
+  .option('-o, --out <file>', '输出文件路径', './output/fetched-sources.json')
+  .option('--format <fmt>', '输出格式: pretty | minified', 'pretty')
+  .option('--concurrency <n>', '并发数', '2')
+  .option('--timeout <ms>', '请求超时毫秒', '15000')
+  .option('--report', '输出详细重定向报告', false)
+  .option('--dry-run', '仅打印结果，不写入文件', false)
+  .action(async (urls: string[], options: Record<string, string | boolean>) => {
+    heading('Fetching remote book sources');
+    const { batchFetchAndExtractSources } = await import('./core/fetch-remote.js');
+    const { mergeBookSources, formatFusionStats } = await import('./core/fusion.js');
+
+    const timeoutMs = parseInt(String(options.timeout), 10) || 15000;
+    const concurrency = parseInt(String(options.concurrency), 10) || 2;
+    const outputFormat = String(options.format) === 'minified' ? 'minified' : 'pretty';
+    const showReport = Boolean(options.report);
+
+    info(`URLs: ${urls.length}, concurrency: ${concurrency}, timeout: ${timeoutMs}ms`);
+
+    const extract = await batchFetchAndExtractSources(urls, {
+      timeoutMs,
+      concurrency,
+      onProgress: (done, total) => progress(done, total, 'Fetching'),
+    });
+
+    // ── Print per-URL results ──
+    if (showReport) {
+      heading('Per-URL results');
+      keyValue('Total URLs', urls.length);
+      keyValue('Succeeded', extract.totalValid);
+      keyValue('Failed', urls.length - extract.fetchResults.filter(r => r.jsonOk).length);
+      console.log('');
+      for (const fr of extract.fetchResults) {
+        const icon = fr.jsonOk ? '✅' : '❌';
+        console.log(`${icon} ${fr.requestedUrl}`);
+        console.log(`   Status: ${fr.status} | Redirected: ${fr.redirected} (${fr.redirectCount})`);
+        console.log(`   Resolved: ${fr.resolvedUrl}`);
+        if (fr.contentType) console.log(`   Content-Type: ${fr.contentType}`);
+        console.log(`   Body: ${fr.body.length} bytes | Sources: ${fr.sourceCount}`);
+        if (fr.error) console.log(`   Error: ${fr.error}`);
+        if (fr.validationErrors.length > 0) console.log(`   Validation: ${fr.validationErrors.join('; ')}`);
+        console.log('');
+      }
+    }
+
+    // ── Fusion ──
+    if (extract.allSources.length > 0) {
+      heading('Fusion results');
+      const urlResults = extract.fetchResults.map(fr => ({
+        sourceUrl: fr.requestedUrl,
+        sources: fr.data && fr.jsonOk
+          ? (Array.isArray(fr.data) ? fr.data : [fr.data])
+          : [],
+      }));
+
+      const fusion = mergeBookSources(urlResults);
+      console.log(formatFusionStats(fusion.stats));
+
+      if (fusion.conflicts.length > 0) {
+        info('Conflicts:');
+        for (const c of fusion.conflicts.slice(0, 10)) {
+          console.log(`   Key: ${c.dedupKey}`);
+          console.log(`   Kept: ${c.keptName} (${c.keptUrl})`);
+          console.log(`   Removed: ${c.removedName} (${c.removedUrl})`);
+          console.log(`   Diffs: ${c.fieldDiffs.join(', ')}`);
+          console.log('');
+        }
+        if (fusion.conflicts.length > 10) {
+          console.log(`   ... and ${fusion.conflicts.length - 10} more`);
+        }
+      }
+
+      // ── Write output ──
+      if (!options.dryRun) {
+        const outPath = String(options.out);
+        writeJsonFile(outPath, fusion.mergedSources, outputFormat === 'pretty');
+        success(`Output: ${outPath}`);
+        info(`Total: ${fusion.stats.finalMergedCount} merged book sources`);
+      }
+    } else {
+      warn('No valid book sources found from any URL');
+    }
+  });
+
+// ── release ──
+program
+  .command('release')
+  .description('完整发布流程：冻结源码 → 安装 → 类型检查 → 构建 → 测试 → 清单 → 验证')
+  .option('--audit-dir <dir>', '审计证据输出目录', 'audit-evidence')
+  .option('--allow-dirty', '允许工作区有未提交修改（产物标记 non-release）', false)
+  .option('--skip-install', '跳过 pnpm install', false)
+  .action(async (options: Record<string, string | boolean>) => {
+    const { runReleasePipeline } = await import('./release/release-pipeline.js');
+    const result = await runReleasePipeline({
+      auditDir: String(options.auditDir),
+      allowDirty: Boolean(options.allowDirty),
+      skipInstall: Boolean(options.skipInstall),
+    });
+
+    if (result.success) {
+      console.log(`\n✅ Release pipeline PASSED — Build ID: ${result.buildIdentity.buildId}`);
+      process.exit(0);
+    } else {
+      console.error(`\n❌ Release pipeline FAILED — ${result.errors.length} error(s):`);
+      for (const e of result.errors) console.error(`   • ${e}`);
+      process.exit(1);
+    }
+  });
+
+// ── verify ──
+program
+  .command('verify')
+  .description('验证审计证据目录的完整性')
+  .argument('[audit-dir]', '审计证据目录路径', 'audit-evidence')
+  .action(async (auditDir: string) => {
+    const { verifyAuditEvidence } = await import('./release/verify.js');
+    const report = verifyAuditEvidence(auditDir);
+
+    console.log(`\n📋 构建证据验证报告`);
+    console.log(`──────────────────`);
+    let allOk = true;
+    for (const check of report.checks) {
+      const icon = check.passed ? '✅' : '❌';
+      console.log(`  ${icon} ${check.name}: ${check.detail}`);
+      if (!check.passed) allOk = false;
+    }
+    console.log(`\n${allOk ? '✅ 验证通过' : '❌ 验证失败'}${report.passed ? ' — 完整性确认' : ' — 发现不一致'}`);
+    process.exit(allOk ? 0 : 1);
   });
 
 program.parse();

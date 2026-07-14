@@ -1,22 +1,23 @@
 /** Normalize a directory path for frontend display.
- *  Converts absolute paths like `D:\\project\\output` → `output`.
- *  Keeps relative paths like `output-verify` as-is. */
+ *  Converts absolute paths like `D:\\project\\my-output` → `my-output`.
+ *  Keeps relative paths like `my-dir` or `output-verify` as-is. */
 export function normalizeDisplayDir(value: string): string {
   if (!value || typeof value !== 'string') return '';
-  // Already a clean relative name like "output" or "output-verify"
-  if (/^output[\w-]*$/.test(value)) return value;
+  // Already a clean relative name (alphanumeric, hyphens, underscores only)
+  if (/^[\w-]+$/.test(value) && value.length <= 80) return value;
   // Strip drive letters and absolute prefixes
   let cleaned = value.replace(/\\/g, '/');
   // Remove leading drive letter / absolute prefix
   cleaned = cleaned.replace(/^[A-Za-z]:\//, '').replace(/^\/+/, '');
-  // Find the first "output" segment
-  const parts = cleaned.split('/');
-  for (const part of parts) {
-    if (/^output/.test(part) && part.length <= 80) return part;
+  // Find the last meaningful directory segment
+  const parts = cleaned.split('/').filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    if (p && !p.startsWith('.') && p.length <= 80 && /^[\w-]+$/.test(p)) return p;
   }
   // Fallback: return the last segment if it looks reasonable
   const last = parts[parts.length - 1];
-  if (last && !last.startsWith('.') && last.length <= 80) return last;
+  if (last && !last.startsWith('.') && last.length <= 80) return last.replace(/[^\w-]/g, '');
   return '';
 }
 
@@ -33,5 +34,5 @@ export function isAbsoluteDir(value: string): boolean {
 
 /** Validate that a result directory name is acceptable. */
 export function isValidResultDir(value: string): boolean {
-  return /^output[\w-]*$/.test(value) && value.length <= 80;
+  return /^[\w-]+$/.test(value) && value.length <= 80 && !value.startsWith('.') && !value.includes('..');
 }

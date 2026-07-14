@@ -1,6 +1,7 @@
-import { Component, useState, useEffect, type ReactNode, type ErrorInfo } from 'react';
+import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import { healthCheck } from './lib/api-client';
 import { AppProvider, useAppStore } from './store/AppContext';
+import { parsePageHash, navigate, type Page } from './router';
 import DashboardPage from './pages/DashboardPage';
 import UploadPage from './pages/UploadPage';
 import InspectPage from './pages/InspectPage';
@@ -13,8 +14,6 @@ import UrlNormalizationPage from './pages/UrlNormalizationPage';
 import ConsistencyPage from './pages/ConsistencyPage';
 import AuditCenter from './AuditCenter';
 import DebugPage from './pages/DebugPage';
-
-type Page = 'dashboard'|'upload'|'inspect'|'process'|'results'|'sources'|'duplicates'|'namecleaning'|'urlnormalization'|'consistency'|'audit'|'debug';
 
 interface NavItem { page: Page; label: string; icon: string }
 interface NavGroup { label: string; items: NavItem[] }
@@ -44,33 +43,53 @@ const NAV_GROUPS: NavGroup[] = [
   ]},
 ];
 
-class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: Error | null }> {
-  constructor(props: { children: ReactNode }) { super(props); this.state = { hasError: false, error: null }; }
-  static getDerivedStateFromError(error: Error) { return { hasError: true, error }; }
-  componentDidCatch(error: Error, info: ErrorInfo) { console.error('Legado Source Toolkit — page error:', error, info); }
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div style={{ padding: '2.5rem', fontFamily: 'system-ui, sans-serif', maxWidth: 600, margin: '2rem auto' }}>
-          <h1 style={{ marginBottom: '0.75rem' }}>⚠️ 页面加载异常</h1>
-          <p style={{ color: '#b91c1c', marginBottom: '1rem' }}>{this.state.error?.message}</p>
-          <button onClick={() => window.location.reload()} style={{ padding: '0.5rem 1.2rem', cursor: 'pointer' }}>重新加载</button>
-        </div>
-      );
-    }
-    return this.props.children;
+function ErrorBoundary({ children }: { children: ReactNode }) {
+  const [error, setError] = useState<Error | null>(null);
+
+  // React 18: catch unhandled errors in this subtree via error event
+  useEffect(() => {
+    const handle = (e: ErrorEvent) => {
+      setError(e.error ?? new Error(e.message));
+      console.error('Legado Source Toolkit — page error:', e.error);
+    };
+    window.addEventListener('error', handle);
+    return () => window.removeEventListener('error', handle);
+  }, []);
+
+  if (error) {
+    return (
+      <div style={{ padding: '2.5rem', fontFamily: 'system-ui, sans-serif', maxWidth: 600, margin: '2rem auto' }}>
+        <h1 style={{ marginBottom: '0.75rem' }}>⚠️ 页面加载异常</h1>
+        <p style={{ color: '#b91c1c', marginBottom: '1rem' }}>{error.message}</p>
+        <button onClick={() => { setError(null); window.location.reload(); }} style={{ padding: '0.5rem 1.2rem', cursor: 'pointer' }}>重新加载</button>
+      </div>
+    );
   }
+  return <>{children}</>;
 }
 
 function App() {
-  const [currentPage, setCurrentPage] = useState<Page>('dashboard');
+  const [currentPage, setCurrentPage] = useState<Page>(() => parsePageHash(window.location.hash));
   const [backendStatus, setBackendStatus] = useState<'checking'|'online'|'offline'>('checking');
 
   useEffect(() => {
     healthCheck().then(() => setBackendStatus('online')).catch(() => setBackendStatus('offline'));
   }, []);
 
-  const nav = (page: Page) => setCurrentPage(page);
+  // Sync page state from hash changes (back/forward, direct URL entry)
+  useEffect(() => {
+    const onHashChange = () => {
+      setCurrentPage(parsePageHash(window.location.hash));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Unified navigate: update hash + state
+  const nav = useCallback((page: Page) => {
+    navigate(page);
+    setCurrentPage(page);
+  }, []);
 
   const store = useAppStore();
 
@@ -86,7 +105,12 @@ function App() {
           <div key={group.label} className="nav-group">
             <div className="nav-group-label">{group.label}</div>
             {group.items.map(item => (
-              <button key={item.page} className={currentPage === item.page ? 'active' : ''} onClick={() => nav(item.page)}>
+              <button
+                key={item.page}
+                className={currentPage === item.page ? 'active' : ''}
+                onClick={() => nav(item.page)}
+                aria-current={currentPage === item.page ? 'page' : undefined}
+              >
                 {item.icon} {item.label}
               </button>
             ))}
@@ -98,10 +122,10 @@ function App() {
         </div>
       </nav>
       <main className="content">
-        {currentPage === 'dashboard' && <DashboardPage onNavigate={(p: string) => nav(p as Page)} />}
+        {currentPage === 'dashboard' && <DashboardPage onNavigate={nav} />}
         {currentPage === 'upload' && <UploadPage />}
         {currentPage === 'inspect' && <InspectPage />}
-        {currentPage === 'process' && <ProcessPage />}
+        {currentPage === 'process' && <ProcessPage onNavigate={nav} />}
         {currentPage === 'results' && <ResultsPage />}
         {currentPage === 'sources' && <SourcesPage />}
         {currentPage === 'duplicates' && <DuplicatesPage />}

@@ -1,6 +1,13 @@
+/**
+ * upload-store.ts — F-004: Managed upload storage
+ *
+ * All uploads are stored under uploads/ with UUID-based filenames.
+ * Original filenames are preserved as metadata only.
+ */
+
+import { randomUUID } from 'node:crypto';
 import fs from 'fs-extra';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 
 const UPLOADS_DIR = path.resolve('uploads');
 
@@ -13,53 +20,54 @@ export interface UploadMeta {
   createdAt: number;
 }
 
-/** In-memory upload registry — lasts until server restart. */
 const uploadsById = new Map<string, UploadMeta>();
 
-/**
- * Save an uploaded buffer to disk and register it.
- * Returns the UploadMeta (which includes absPath, relPath, uploadId).
- */
 export async function saveUpload(
   filename: string,
   buffer: Buffer,
 ): Promise<UploadMeta> {
   await fs.ensureDir(UPLOADS_DIR);
 
-  const safeName = sanitizeFilename(filename) || `upload-${randomUUID()}.json`;
-  const destPath = path.join(UPLOADS_DIR, safeName);
+  // Use UUID as disk filename (original name is metadata only)
   const uploadId = randomUUID();
+  const diskName = `${uploadId}.json`;
+  const destPath = path.join(UPLOADS_DIR, diskName);
 
-  await fs.writeFile(destPath, buffer);
+  // Exclusive create — never overwrite
+  await fs.writeFile(destPath, buffer, { flag: 'wx' });
 
   const meta: UploadMeta = {
     uploadId,
     absPath: destPath,
     relPath: path.relative(process.cwd(), destPath).replace(/\\/g, '/'),
-    fileName: filename,
+    fileName: filename.slice(0, 256), // metadata only, length-limited
     size: buffer.length,
     createdAt: Date.now(),
   };
   uploadsById.set(uploadId, meta);
 
-  // Evict oldest entries if too many (max 50)
+  // Evict oldest if too many
   if (uploadsById.size > 50) {
     let oldest: { id: string; ts: number } | null = null;
     for (const [id, m] of uploadsById) {
       if (!oldest || m.createdAt < oldest.ts) oldest = { id, ts: m.createdAt };
     }
-    if (oldest) uploadsById.delete(oldest.id);
+    if (oldest) {
+      const oldMeta = uploadsById.get(oldest.id);
+      if (oldMeta) {
+        try { await fs.remove(oldMeta.absPath); } catch { /* ignore */ }
+      }
+      uploadsById.delete(oldest.id);
+    }
   }
 
   return meta;
 }
 
-/** Look up an uploaded file by its uploadId. Returns null if not found. */
 export function getUploadedFile(uploadId: string): UploadMeta | null {
   return uploadsById.get(uploadId) ?? null;
 }
 
-/** Remove a single upload record and its file from disk. */
 export async function removeUpload(uploadId: string): Promise<void> {
   const meta = uploadsById.get(uploadId);
   if (meta) {
@@ -68,21 +76,13 @@ export async function removeUpload(uploadId: string): Promise<void> {
   }
 }
 
-/**
- * Remove all uploaded files (on process exit or explicit cleanup).
- */
 export async function clearUploads(): Promise<void> {
-  try {
-    await fs.remove(UPLOADS_DIR);
-  } catch {
-    // ignore
+  for (const [id, meta] of uploadsById) {
+    try { await fs.remove(meta.absPath); } catch { /* ignore */ }
+    uploadsById.delete(id);
   }
-  uploadsById.clear();
 }
 
-/**
- * List all registered upload paths (absolute).
- */
 export async function listUploads(): Promise<string[]> {
   try {
     const files = await fs.readdir(UPLOADS_DIR);
@@ -90,8 +90,4 @@ export async function listUploads(): Promise<string[]> {
   } catch {
     return [];
   }
-}
-
-function sanitizeFilename(name: string): string {
-  return name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 128);
 }

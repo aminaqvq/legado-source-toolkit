@@ -2,10 +2,11 @@ import { useState, useEffect } from 'react';
 import { healthCheck, getResultsList } from '../lib/api-client';
 import StatCard from '../components/StatCard';
 import type { ResultsListEntry } from '../lib/api-types';
+import type { Page } from '../router';
 
-interface Props { onNavigate: (page: string) => void; }
+interface Props { onNavigate: (page: Page) => void; }
 
-interface QuickItem { page: string; label: string; icon: string }
+interface QuickItem { page: Page; label: string; icon: string }
 
 const GROUPS: { label: string; items: QuickItem[] }[] = [
   { label: '处理流水线', items: [

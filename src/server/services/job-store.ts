@@ -6,6 +6,7 @@ interface Job {
   progress?: string;
   logs: string[];
   phase: string;
+  completedPhases: string[];
   resultDir: string;
   displayResultDir: string;
   inputPath: string;
@@ -19,6 +20,10 @@ interface Job {
   batchTotal: number;
   result?: unknown;
   error?: string;
+  /** Structured error code (e.g. 'REMOTE_SOURCE_TOO_LARGE') */
+  errorCode?: string;
+  /** Structured error metadata */
+  errorDetails?: Record<string, unknown>;
 }
 
 class JobStore {
@@ -34,7 +39,7 @@ class JobStore {
 
     const job: Job = {
       id, status: 'pending', createdAt: new Date().toISOString(),
-      logs: [], phase: '', resultDir: '', displayResultDir: '', inputPath: '',
+      logs: [], phase: '', completedPhases: [], resultDir: '', displayResultDir: '', inputPath: '',
       totalProgress: 0, phaseProgress: 0,
       connDone: 0, connTotal: 0, searchDone: 0, searchTotal: 0, batchDone: 0, batchTotal: 0,
     };
@@ -78,6 +83,10 @@ class JobStore {
   setPhase(id: string, phase: string): void {
     const job = this.jobs.get(id);
     if (!job) return;
+    // Mark previous phase as completed
+    if (job.phase && job.phase !== phase && !job.completedPhases.includes(job.phase)) {
+      job.completedPhases.push(job.phase);
+    }
     job.phase = phase; job.progress = phase; job.logs.push(`▶ ${phase}`);
     // Advance totalProgress to this phase's base weight (covers ALL stages)
     const base = JobStore.PHASE_BASE[phase];
@@ -124,11 +133,24 @@ class JobStore {
     if (job) job.inputPath = inputPath;
   }
 
+  /** Record a structured error (code + optional details) alongside the error message. */
+  setStructuredError(id: string, code: string, details?: Record<string, unknown>): void {
+    const job = this.jobs.get(id);
+    if (job) {
+      job.errorCode = code;
+      job.errorDetails = details;
+    }
+  }
+
   progress(id: string, message: string): void { this.addLog(id, message); }
 
   complete(id: string, result: unknown): void {
     const job = this.jobs.get(id);
     if (job) {
+      // Mark current phase as completed before finishing
+      if (job.phase && !job.completedPhases.includes(job.phase)) {
+        job.completedPhases.push(job.phase);
+      }
       job.status = 'success';
       job.completedAt = new Date().toISOString();
       job.result = result;

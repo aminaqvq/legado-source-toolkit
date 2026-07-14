@@ -6,7 +6,7 @@
  */
 
 import { select as xpathSelect, useNamespaces } from 'xpath';
-import { DOMParser } from 'xmldom';
+import { DOMParser } from '@xmldom/xmldom';
 
 export interface XPathSelectResult {
   /** The matched nodes */
@@ -73,9 +73,9 @@ function tryParseHtml(html: string): Document | null {
 
   try {
     const parser = new DOMParser({
-      errorHandler: { warning: () => {}, error: () => {}, fatalError: () => {} },
+      onError: () => {},
     });
-    return parser.parseFromString(processed);
+    return parser.parseFromString(processed, 'application/xml') as unknown as Document;
   } catch {
     return null;
   }

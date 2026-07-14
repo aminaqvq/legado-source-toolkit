@@ -1,36 +1,73 @@
-import type { FastifyInstance } from 'fastify';
-import { saveUpload, listUploads, clearUploads, getUploadedFile } from '../services/upload-store.js';
+/**
+ * files.ts — F-004: Hardened file upload/download routes
+ *
+ * Uses file-boundary.ts for path validation.
+ */
+
+import { realpathSync } from 'node:fs';
 import fs from 'fs-extra';
 import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { saveUpload, listUploads, clearUploads, getUploadedFile } from '../services/upload-store.js';
+import {
+  resolveSafeOutputDir,
+  checkWindowsPathHazards,
+  assertNoSymlinkEscape,
+  assertWithinRoot,
+  assertRegularFile,
+} from '../security/file-boundary.js';
 
-/** Directories allowed for download via /api/download (must exist under project root) */
-const ALLOWED_ROOTS = ['output', 'output-ui', 'output-verify', 'output-fixed'];
+// ── Download path resolver (hardened) ──
 
-function isPathSafe(fileParam: string): { safe: boolean; resolved?: string; error?: string } {
+function resolveDownloadPath(fileParam: string): { safe: boolean; resolved?: string; error?: string } {
   if (!fileParam || typeof fileParam !== 'string') return { safe: false, error: '请指定 file 参数' };
   if (fileParam.includes('\0')) return { safe: false, error: '路径包含非法字符' };
-
-  const resolved = path.resolve(fileParam);
-  const cwd = process.cwd();
-
-  for (const root of ALLOWED_ROOTS) {
-    const allowedBase = path.join(cwd, root);
-    const rel = path.relative(allowedBase, resolved);
-    if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
-      return { safe: true, resolved };
-    }
-  }
+  if (fileParam.includes('..')) return { safe: false, error: '路径穿越被阻止' };
 
   const parts = fileParam.replace(/\\/g, '/').split('/').filter(Boolean);
-  if (parts.length > 0 && ALLOWED_ROOTS.includes(parts[0])) {
-    const allowedBase = path.join(cwd, parts[0]);
-    const rel = path.relative(allowedBase, resolved);
-    if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
-      return { safe: true, resolved };
-    }
+  if (parts.length < 2) return { safe: false, error: '路径格式错误，需要 "目录/文件名"' };
+
+  const dirName = parts[0];
+  const fileRel = parts.slice(1).join('/');
+
+  if (!fileRel || fileRel.includes('..') || path.isAbsolute(fileRel)) {
+    return { safe: false, error: '文件路径不合法' };
   }
 
-  return { safe: false, error: '不允许下载该路径文件 (仅限输出目录)' };
+  // Validate dir name via shared resolver
+  let absDir: string;
+  try {
+    const resolved = resolveSafeOutputDir(dirName, process.cwd());
+    absDir = resolved.absolutePath;
+  } catch {
+    return { safe: false, error: '不允许下载该路径文件' };
+  }
+
+  const resolvedFile = path.resolve(absDir, fileRel);
+  const fileRelCheck = path.relative(absDir, resolvedFile);
+  if (fileRelCheck.startsWith('..') || path.isAbsolute(fileRelCheck)) {
+    return { safe: false, error: '文件路径越权' };
+  }
+
+  // Symlink/junction escape check (always, even if file doesn't exist yet)
+  try {
+    assertNoSymlinkEscape(resolvedFile, absDir);
+  } catch (e) {
+    return { safe: false, error: `不允许的路径（${e instanceof Error ? e.message : '符号链接越权'}）` };
+  }
+
+  // Realpath check for existing files
+  try {
+    const real = realpathSync(resolvedFile);
+    const realRel = path.relative(absDir, real);
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      return { safe: false, error: '不允许的路径（符号链接越权）' };
+    }
+  } catch {
+    // File may not exist yet — that's ok if the caller catches it
+  }
+
+  return { safe: true, resolved: resolvedFile };
 }
 
 function clamp(n: number, min: number, max: number): number {
@@ -39,6 +76,8 @@ function clamp(n: number, min: number, max: number): number {
   if (n > max) return max;
   return n;
 }
+
+// ── Route registration ──
 
 export function registerFilesRoutes(app: FastifyInstance): void {
   // ── Upload file ──
@@ -51,11 +90,21 @@ export function registerFilesRoutes(app: FastifyInstance): void {
       });
     }
 
+    // Validate extension
     const ext = path.extname(data.filename).toLowerCase();
     if (ext !== '.json') {
       return reply.status(400).send({
         success: false,
         error: { code: 'INVALID_TYPE', message: '只允许上传 .json 文件' },
+      });
+    }
+
+    // Check Windows path hazards
+    const hazard = checkWindowsPathHazards(data.filename);
+    if (hazard) {
+      return reply.status(400).send({
+        success: false,
+        error: { code: 'INVALID_FILENAME', message: hazard },
       });
     }
 
@@ -96,7 +145,7 @@ export function registerFilesRoutes(app: FastifyInstance): void {
     return { success: true, data: { files: relFiles } };
   });
 
-  // ── Preview uploaded file (first N items) ──
+  // ── Preview uploaded file ──
   app.get('/api/uploads/preview', async (request, reply) => {
     const { uploadId, limit: limitRaw } = request.query as { uploadId?: string; limit?: string };
     const limit = clamp(Number(limitRaw) || 5, 1, 50);
@@ -116,7 +165,7 @@ export function registerFilesRoutes(app: FastifyInstance): void {
       });
     }
 
-    // ── Secondary path validation ──
+    // Path validation
     const uploadsDir = path.resolve('uploads');
     const resolved = path.resolve(meta.absPath);
     const rel = path.relative(uploadsDir, resolved);
@@ -132,15 +181,11 @@ export function registerFilesRoutes(app: FastifyInstance): void {
         error: { code: 'INVALID_TYPE', message: '只允许预览 JSON 文件' },
       });
     }
+
+    // Realpath check
     try {
-      const real = fs.realpathSync(resolved);
-      const realRel = path.relative(uploadsDir, real);
-      if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
-        return reply.status(403).send({
-          success: false,
-          error: { code: 'FORBIDDEN', message: '不允许访问该文件' },
-        });
-      }
+      const real = realpathSync(resolved);
+      assertWithinRoot(real, uploadsDir, 'upload preview');
     } catch {
       return reply.status(404).send({
         success: false,
@@ -155,7 +200,7 @@ export function registerFilesRoutes(app: FastifyInstance): void {
       });
     }
 
-    // ── Read and validate JSON ──
+    // Read and validate JSON
     let parsed: unknown;
     try {
       const raw = await fs.readFile(resolved, 'utf-8');
@@ -174,18 +219,15 @@ export function registerFilesRoutes(app: FastifyInstance): void {
       });
     }
 
-    const count = parsed.length;
-    const preview = parsed.slice(0, limit);
-
     return {
       success: true,
       data: {
         uploadId: meta.uploadId,
         fileName: meta.fileName,
         path: meta.relPath,
-        count,
+        count: parsed.length,
         limit,
-        preview,
+        preview: (parsed as unknown[]).slice(0, limit),
       },
     };
   });
@@ -193,7 +235,7 @@ export function registerFilesRoutes(app: FastifyInstance): void {
   // ── Download a result file ──
   app.get('/api/download', async (request, reply) => {
     const { file } = request.query as { file?: string };
-    const check = isPathSafe(file ?? '');
+    const check = resolveDownloadPath(file ?? '');
     if (!check.safe || !check.resolved) {
       return reply.status(403).send({
         success: false,

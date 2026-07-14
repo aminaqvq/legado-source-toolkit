@@ -27,9 +27,12 @@ export function registerJobsRoutes(app: FastifyInstance): void {
         completedAt: job.completedAt,
         result: job.status === 'success' ? job.result : undefined,
         error: job.status === 'failed' ? job.error : undefined,
+        errorCode: job.errorCode,
+        errorDetails: job.errorDetails,
         // ── Structured progress ──
         logs: job.logs,
         phase: job.phase,
+        completedPhases: job.completedPhases,
         totalProgress: job.totalProgress,
         phaseProgress: job.phaseProgress,
         connProgress: buildProgressBlock(job.connDone, job.connTotal),
@@ -65,7 +68,7 @@ export function registerJobsRoutes(app: FastifyInstance): void {
 
       sendEvent({
         type: 'progress', id: job.id, status: job.status,
-        phase: job.phase, totalProgress: job.totalProgress,
+        phase: job.phase, completedPhases: job.completedPhases, totalProgress: job.totalProgress,
         connProgress: buildProgressBlock(job.connDone, job.connTotal),
         searchProgress: buildProgressBlock(job.searchDone, job.searchTotal),
         logs: job.logs, resultDir: job.displayResultDir || job.resultDir,
@@ -75,6 +78,7 @@ export function registerJobsRoutes(app: FastifyInstance): void {
         sendEvent({
           type: job.status, id: job.id, status: job.status,
           result: job.result, error: job.error,
+          errorCode: job.errorCode, errorDetails: job.errorDetails,
           resultDir: job.displayResultDir || job.resultDir,
         });
         clearInterval(interval);

@@ -1,40 +1,43 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'fs-extra';
 import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { resolveSafeOutputDir, OUTPUT_RESERVED_DIRS, assertNoSymlinkEscape, assertWithinRoot, getResultsRoot } from '../security/file-boundary.js';
 
-/** Only allow directories whose name starts with "output" and contains no path traversal. */
-function checkOutputDir(dirParam: string): { safe: boolean; resolved?: string; error?: string } {
-  if (!dirParam || typeof dirParam !== 'string') return { safe: false, error: 'dir 参数不能为空' };
-  if (dirParam.includes('\0') || dirParam.includes('..')) return { safe: false, error: 'dir 包含非法字符' };
-
-  // Normalize: strip any leading path separators, only use the first component
-  const clean = dirParam.replace(/\\/g, '/').replace(/^\/+/, '').split('/')[0];
-
-  if (!clean.startsWith('output')) return { safe: false, error: 'dir 必须以 output 开头' };
-  if (clean.length > 80) return { safe: false, error: 'dir 名称过长' };
-
-  const resolved = path.resolve(process.cwd(), clean);
-  const rel = path.relative(process.cwd(), resolved);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return { safe: false, error: '路径穿越被阻止' };
-
-  return { safe: true, resolved };
+function resolveResultDir(dirParam: string, _reply: { status: (code: number) => { send: (body: unknown) => void } }): string | null {
+  try {
+    const resolved = resolveSafeOutputDir(dirParam, process.cwd());
+    // Verify no symlink escape in output dir
+    assertNoSymlinkEscape(resolved.absolutePath, process.cwd());
+    return resolved.absolutePath;
+  } catch (err: unknown) {
+    _reply.status(403).send({
+      success: false,
+      error: { code: 'FORBIDDEN', message: err instanceof Error ? err.message : '目录参数不合法' },
+    });
+    return null;
+  }
 }
 
 export function registerResultsRoutes(app: FastifyInstance): void {
-  // List output directories
+  // List output directories — any directory under project root that contains reports/summary.json
   app.get('/api/results', async () => {
     const cwd = process.cwd();
     const dirs: { name: string; path: string; summary?: unknown }[] = [];
     const entries = await fs.readdir(cwd, { withFileTypes: true });
     for (const e of entries) {
-      if (!e.isDirectory() || !e.name.startsWith('output')) continue;
+      if (!e.isDirectory() || e.name.startsWith('.')) continue;
+      if (OUTPUT_RESERVED_DIRS.has(e.name)) continue;
       const dirPath = path.join(cwd, e.name);
       const relPath = path.relative(cwd, dirPath).replace(/\\/g, '/');
       const summaryPath = path.join(dirPath, 'reports', 'summary.json');
       try {
         const raw = await fs.readFile(summaryPath, 'utf-8');
         dirs.push({ name: e.name, path: relPath, summary: JSON.parse(raw) });
-      } catch { dirs.push({ name: e.name, path: relPath }); }
+      } catch {
+        // No summary.json = not a tool output directory, skip
+        continue;
+      }
     }
     return { success: true, data: { outputs: dirs } };
   });
@@ -42,10 +45,10 @@ export function registerResultsRoutes(app: FastifyInstance): void {
   // Load a specific report directory
   app.get('/api/results/:dir', async (request, _reply) => {
     const { dir } = request.params as { dir: string };
-    const check = checkOutputDir(dir);
-    if (!check.safe) return _reply.status(403).send({ success: false, error: { code: 'FORBIDDEN', message: check.error } });
+    const absPath = resolveResultDir(dir, _reply);
+    if (!absPath) return;
 
-    const reportDir = path.join(check.resolved!, 'reports');
+    const reportDir = path.join(absPath, 'reports');
     const files: Record<string, unknown> = {};
     for (const file of ['summary.json', 'sources.json', 'structural-invalid.json', 'duplicates.json']) {
       try {
@@ -55,15 +58,15 @@ export function registerResultsRoutes(app: FastifyInstance): void {
     return { success: true, data: { dir, files } };
   });
 
-  // ── New audit endpoints ──
+  // ── Audit endpoints ──
 
   app.get('/api/results/summary', async (request, _reply) => {
     const { dir } = request.query as { dir?: string };
     const outDir = dir || 'output-verify';
-    const check = checkOutputDir(outDir);
-    if (!check.safe) return _reply.status(403).send({ success: false, error: { code: 'FORBIDDEN', message: check.error } });
+    const absPath = resolveResultDir(outDir, _reply);
+    if (!absPath) return;
 
-    const filePath = path.join(check.resolved!, 'reports', 'summary.json');
+    const filePath = path.join(absPath, 'reports', 'summary.json');
     try {
       return { success: true, data: JSON.parse(await fs.readFile(filePath, 'utf-8')) };
     } catch {
@@ -74,10 +77,10 @@ export function registerResultsRoutes(app: FastifyInstance): void {
   app.get('/api/results/consistency', async (request, _reply) => {
     const { dir } = request.query as { dir?: string };
     const outDir = dir || 'output-verify';
-    const check = checkOutputDir(outDir);
-    if (!check.safe) return _reply.status(403).send({ success: false, error: { code: 'FORBIDDEN', message: check.error } });
+    const absPath = resolveResultDir(outDir, _reply);
+    if (!absPath) return;
 
-    const filePath = path.join(check.resolved!, 'reports', 'output-consistency.json');
+    const filePath = path.join(absPath, 'reports', 'output-consistency.json');
     try {
       return { success: true, data: JSON.parse(await fs.readFile(filePath, 'utf-8')) };
     } catch {
@@ -88,10 +91,10 @@ export function registerResultsRoutes(app: FastifyInstance): void {
   app.get('/api/results/issues', async (request, _reply) => {
     const { dir } = request.query as { dir?: string };
     const outDir = dir || 'output-verify';
-    const check = checkOutputDir(outDir);
-    if (!check.safe) return _reply.status(403).send({ success: false, error: { code: 'FORBIDDEN', message: check.error } });
+    const absPath = resolveResultDir(outDir, _reply);
+    if (!absPath) return;
 
-    const reportDir = path.join(check.resolved!, 'reports');
+    const reportDir = path.join(absPath, 'reports');
     const loadJson = async (name: string) => {
       try { return JSON.parse(await fs.readFile(path.join(reportDir, name), 'utf-8')); } catch { return null; }
     };
@@ -115,11 +118,11 @@ export function registerResultsRoutes(app: FastifyInstance): void {
     const { index } = request.params as { index: string };
     const { dir } = request.query as { dir?: string };
     const outDir = dir || 'output-verify';
-    const check = checkOutputDir(outDir);
-    if (!check.safe) return _reply.status(403).send({ success: false, error: { code: 'FORBIDDEN', message: check.error } });
+    const absPath = resolveResultDir(outDir, _reply);
+    if (!absPath) return;
 
     const idx = parseInt(index, 10);
-    const filePath = path.join(check.resolved!, 'reports', 'sources.json');
+    const filePath = path.join(absPath, 'reports', 'sources.json');
     try {
       const sources = JSON.parse(await fs.readFile(filePath, 'utf-8')) as { index: number }[];
       const source = sources.find((s) => s.index === idx);

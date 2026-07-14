@@ -6,6 +6,7 @@ import type {
   ConnectivityStatus,
   DedupeLevel,
   GroupMode,
+  JsAssessment,
   NameMode,
   SearchStatus,
   UrlStatus,
@@ -80,6 +81,7 @@ export interface SourceAnalysis {
   warnings: string[];
   risks: string[];
   processedAt: string;
+  js: JsAssessment;
 }
 
 export interface CleanNameStep {

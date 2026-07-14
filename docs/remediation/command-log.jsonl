@@ -1,0 +1,8 @@
+[
+  {"seq":1,"start":"2026-07-14 14:50:42.604","end":"2026-07-14 14:50:45.435","cwd":"D:\\legado-source-toolkit","command":"pnpm typecheck","exitCode":0,"status":"PASS"},
+  {"seq":2,"start":"2026-07-14 14:50:49.650","end":"2026-07-14 14:50:52.273","cwd":"D:\\legado-source-toolkit","command":"pnpm web:typecheck","exitCode":0,"status":"PASS"},
+  {"seq":3,"start":"2026-07-14 14:50:49.649","end":"2026-07-14 14:50:53.004","cwd":"D:\\legado-source-toolkit","command":"pnpm lint","exitCode":0,"status":"PASS (121 warnings, 0 errors)"},
+  {"seq":4,"start":"2026-07-14 14:51:18.359","end":"2026-07-14 14:51:21.640","cwd":"D:\\legado-source-toolkit","command":"pnpm build","exitCode":0,"status":"PASS"},
+  {"seq":5,"start":"2026-07-14 14:51:18.358","end":"2026-07-14 14:51:20.012","cwd":"D:\\legado-source-toolkit","command":"pnpm web:build","exitCode":0,"status":"PASS"},
+  {"seq":6,"start":"2026-07-14 14:51:24.972","end":"2026-07-14 14:51:29.184","cwd":"D:\\legado-source-toolkit","command":"pnpm test","exitCode":1,"status":"FAILED","detail":"28/29 test suites passed, 1 failed (fetch-remote-edge.test.ts: 'should follow 301 (Moved Permanently) redirect' — mock setup issue, status 0 vs expected 200). 557/563 tests passed, 5 skipped."}
+]

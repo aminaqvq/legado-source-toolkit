@@ -1,10 +1,27 @@
 import fs from 'fs-extra';
 import path from 'node:path';
 
+const MAX_JSON_FILE_SIZE = 500 * 1024 * 1024; // 500 MB hard limit
+const WARN_JSON_FILE_SIZE = 100 * 1024 * 1024;  // 100 MB soft warning
+
 /**
  * Read and parse a JSON file.
+ * Enforces size limits to prevent OOM on huge files.
  */
 export function readJsonFile<T>(filePath: string): T {
+  const stat = fs.statSync(filePath);
+  if (stat.size > MAX_JSON_FILE_SIZE) {
+    throw new Error(
+      `File too large: ${filePath} is ${(stat.size / 1024 / 1024).toFixed(1)} MB. ` +
+      `Maximum allowed is ${MAX_JSON_FILE_SIZE / 1024 / 1024} MB.`,
+    );
+  }
+  if (stat.size > WARN_JSON_FILE_SIZE) {
+    console.warn(
+      `⚠ Large file: ${filePath} is ${(stat.size / 1024 / 1024).toFixed(1)} MB. ` +
+      `Processing may be slower.`,
+    );
+  }
   const raw = fs.readFileSync(filePath, 'utf-8');
   return JSON.parse(raw) as T;
 }

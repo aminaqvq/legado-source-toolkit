@@ -26,9 +26,6 @@ const JS_PATTERN = /\{\{(.+?)\}\}/g;
 /** Page list pattern `<page1,page2>` */
 const PAGE_PATTERN = /<(.*?)>/;
 
-/** CSS pseudo pattern (to avoid matching CSS ) */
-const CSS_PSEUDO = /:(?:not|has|contains|matches|nth-child|first|last|eq)\(/;
-
 // ── Main API ──
 
 export interface ResolveUrlOptions {
@@ -79,28 +76,12 @@ export function resolveSearchUrl(options: ResolveUrlOptions): ResolvedUrl {
     }
   }
 
-  // ── Phase 2: Execute `{{js}}` in URL ──
-  urlTemplate = urlTemplate.replace(JS_PATTERN, (_, jsCode) => {
-    const trimmedCode = jsCode.trim();
-    if (trimmedCode.startsWith('#')) return ''; // Comment
-    try {
-      return executeJs(trimmedCode, {
-        key,
-        baseUrl,
-        page,
-        timeout: options.jsTimeout ?? 5000,
-        ...(options.jsContext ?? {}),
-      });
-    } catch {
-      return '';
-    }
-  });
-
-  // ── Phase 3: Replace template variables ──
+  // ── Phase 2: Replace simple template variables FIRST ──
+  // These are NOT JS expressions — they're variable substitutions.
+  // Must run BEFORE JS execution to avoid the security gate blocking them.
   if (key !== undefined) {
     const encodedKey = encodeURIComponent(key);
     urlTemplate = urlTemplate.replace(/\{\{(?:key|keyword)\}\}/g, encodedKey);
-    // Also replace in body if present
     if (body) {
       body = body.replace(/\{\{(?:key|keyword)\}\}/g, encodedKey);
     }
@@ -110,10 +91,27 @@ export function resolveSearchUrl(options: ResolveUrlOptions): ResolvedUrl {
     urlTemplate = urlTemplate.replace(/\{\{page\}\}/g, String(page));
   }
 
-  // {{source.bookSourceUrl}}
   if (urlTemplate.includes('{{source.bookSourceUrl}}')) {
     urlTemplate = urlTemplate.replace(/\{\{source\.bookSourceUrl\}\}/g, baseUrl);
   }
+
+  // ── Phase 3: Execute remaining `{{js}}` expressions ──
+  urlTemplate = urlTemplate.replace(JS_PATTERN, (_, jsCode) => {
+    const trimmedCode = jsCode.trim();
+    if (trimmedCode.startsWith('#')) return '';
+    try {
+      const jsResult = executeJs(trimmedCode, {
+        key,
+        baseUrl,
+        page,
+        timeout: options.jsTimeout ?? 5000,
+        ...(options.jsContext ?? {}),
+      });
+      return jsResult.status === 'BLOCKED_BY_POLICY' ? '' : (jsResult as unknown as string);
+    } catch {
+      return '';
+    }
+  });
 
   // ── Phase 4: Handle `<page1,page2>` page list ──
   if (page !== undefined) {

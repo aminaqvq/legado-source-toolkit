@@ -413,3 +413,17 @@ pnpm dev process samples/sample.json --clean-legado
 > ⚠️ `rule-fingerprint` 去重级别仅比较规则字段的哈希值，不比较 URL 或名称。适合规则完全复制的场景（如同一站点的不同镜像源）。
 >
 > `--extra-input` 的索引跨文件唯一：合并时自动重基 analysis index，确保多文件间无索引冲突。
+
+---
+
+## 安全说明
+
+**JavaScript 执行策略**：本工具**永久禁止**执行书源文件中的 JavaScript 代码。
+- 所有 `{{js表达式}}` 和 `js` 模式规则段均返回 `BLOCKED_BY_POLICY`，不会调用 `node:vm` 或 `eval`
+- 环境变量 `ALLOW_UNSAFE_SOURCE_JS` **已被移除**，无法用于重新开启 JS 执行
+- 静态扫描（`js-scan`）仅用于风险提示，不执行任何代码
+- 详情见 [docs/security/untrusted-js-execution.md](docs/security/untrusted-js-execution.md)
+
+**网络安全**：所有出站请求（连通性检查、搜索验证、远程书源获取）均通过统一的 SSRF 安全客户端，
+进行 DNS 解析 + IP 分类 + 连接绑定，防止 SSRF、DNS Rebinding 和 IPv6 绕过。
+详情见 [docs/remediation/F-003.md](docs/remediation/F-003.md)。

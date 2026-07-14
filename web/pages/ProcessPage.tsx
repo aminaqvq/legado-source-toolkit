@@ -1,15 +1,16 @@
 import { useState, useEffect, useRef } from 'react';
 import FilePicker from '../components/FilePicker';
 import ProgressLog from '../components/ProgressLog';
-import { startProcess, getJob } from '../lib/api-client';
+import { startProcess, getJob, getConsistency } from '../lib/api-client';
 import { useAppStore } from '../store/AppContext';
 import { normalizeDisplayDir } from '../utils/dirs';
+import { navigate, type Page } from '../router';
 import StatCard from '../components/StatCard';
 
 const DEDUPE_OPTIONS = ['none','exact','url','conservative','host','aggressive'];
 const GROUP_MODES = ['category-first','preserve','append','overwrite'];
 
-export default function ProcessPage() {
+export default function ProcessPage({ onNavigate: _onNavigate }: { onNavigate?: (page: Page) => void }) {
   const store = useAppStore();
   const {
     upload, processOptions, processTask,
@@ -18,7 +19,8 @@ export default function ProcessPage() {
   } = store;
 
   const inputPath = upload.filePath || '';
-  const setInputPath = (path: string) => setUpload({ filePath: path, uploaded: true });
+  // Ponytail: remoteUrls are display-only after fix — do NOT use them as inputPaths
+  const setInputPath = (path: string) => setUpload({ filePath: path, uploaded: true, sourceKind: 'local-path' });
 
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
@@ -39,7 +41,8 @@ export default function ProcessPage() {
   const [strict, setStrict] = useState(processOptions.strict);
   const [riskyConfirm, setRiskyConfirm] = useState(false);
 
-  const setOutDir = (v: string) => setProcessOptions({ outDir: normalizeDisplayDir(v) });
+  // Ponytail: outDir is passed raw to the backend which validates it; no frontend normalization
+  const setOutDir = (v: string) => setProcessOptions({ outDir: v });
   const setDedupeLevel = (v: string) => setProcessOptions({ dedupe: v });
   const setGroupMode = (v: string) => setProcessOptions({ groupMode: v });
 
@@ -48,8 +51,12 @@ export default function ProcessPage() {
     includeUnavailable, writeNormalizedUrl, strict,
   });
 
+  // ── Guard: detect corrupted old-state filePath ──
+  const inputPathInvalid = inputPath.startsWith('[批量获取]');
+  const inputPathBlocked = inputPathInvalid || (!inputPath && upload.sourceKind === 'remote-batch');
+
   const isRisky = dedupeLevel === 'host' || dedupeLevel === 'aggressive';
-  const canStart = (!isRisky || (isRisky && riskyConfirm)) && inputPath.length > 0 && outDir.length > 0;
+  const canStart = (!isRisky || (isRisky && riskyConfirm)) && inputPath.length > 0 && outDir.length > 0 && !inputPathBlocked;
   const hasTask = processTask.jobId && processTask.status !== 'idle';
 
   useEffect(() => {
@@ -60,30 +67,30 @@ export default function ProcessPage() {
   useEffect(() => {
     if (processTask.status === 'success' && processTask.resultDir) {
       const dir = normalizeDisplayDir(processTask.resultDir) || processTask.resultDir;
-      fetch(`/api/results/consistency?dir=${encodeURIComponent(dir)}`)
-        .then(r => r.json())
-        .then(d => { if (d.success) setConsistency(d.data); })
+      getConsistency(dir)
+        .then(d => setConsistency(d))
         .catch(() => {});
     }
   }, [processTask.status, processTask.resultDir]);
 
   const start = async () => {
     if (!canStart) return;
-    if (!outDir) { setOutDirEmptyMsg('请填写输出目录，例如 output'); return; }
+    if (!outDir) { setOutDirEmptyMsg('请填写输出目录'); return; }
     setOutDirEmptyMsg('');
     setRunning(true); setError(''); setConsistency(null);
-    const cleanOutDir = normalizeDisplayDir(outDir) || outDir;
+    // Pass raw outDir — the backend is the sole authority
     setProcessTask({
       jobId: '', status: 'running', phase: '启动中', logs: [], summary: null,
-      resultDir: cleanOutDir, inputPath, totalProgress: 0, phaseProgress: 0,
+      resultDir: outDir, inputPath, totalProgress: 0, phaseProgress: 0,
       connProgress: null, searchProgress: null,
     });
     saveOptions();
 
     try {
       appendLog('▶ 启动处理任务');
+      // Ponytail: only send inputPath (artifact path) — remoteUrls are display-only
       const { jobId: id } = await startProcess(inputPath, {
-        outDir: cleanOutDir, online, dedupeLevel, groupMode, concurrency, timeout,
+        outDir, online, dedupeLevel, groupMode, concurrency, timeout,
         includeUnknown, includeComplex, includeUnavailable, writeNormalizedUrl, strict,
         allowRiskyDedupe: isRisky,
       });
@@ -100,6 +107,8 @@ export default function ProcessPage() {
             seenLogCount = job.logs.length;
           }
           if (job.phase) setProcessTask({ phase: job.phase });
+          // Completed phases
+          if (job.completedPhases) setProcessTask({ completedPhases: job.completedPhases });
           // Progress
           setProcessTask({
             totalProgress: job.totalProgress ?? 0,
@@ -117,10 +126,21 @@ export default function ProcessPage() {
             clearInterval(intervalRef.current!);
             setRunning(false);
           } else if (job.status === 'failed') {
-            failProcessTask(job.error || '处理失败');
+            let errorMsg = job.error || '处理失败';
+            if (job.errorCode === 'REMOTE_SOURCE_TOO_LARGE' && job.errorDetails) {
+              const actualMiB = (Number(job.errorDetails.actualBytes) / 1024 / 1024).toFixed(1);
+              const maxMiB = (Number(job.errorDetails.maxBytes) / 1024 / 1024).toFixed(0);
+              errorMsg = `远程书源文件超过大小限制：\n实际大小：${actualMiB} MiB\n允许大小：${maxMiB} MiB`;
+            }
+            // Ponytail: displayDir was set before the async task began, so it does NOT
+            // indicate partial success. Always keep the job in 'failed' status.
+            if (displayDir) {
+              appendLog(`⚠️ ${errorMsg}（结果目录: ${displayDir}，可能包含部分数据）`);
+            }
+            failProcessTask(errorMsg);
             clearInterval(intervalRef.current!);
             setRunning(false);
-            setError(job.error || '处理失败');
+            setError(errorMsg);
           }
         } catch { /* ignore polling errors */ }
       }, 1000);
@@ -139,6 +159,26 @@ export default function ProcessPage() {
 
       <FilePicker value={inputPath} onChange={setInputPath} disabled={running} />
 
+      {/* ── Remote batch info (display only) ── */}
+      {upload.sourceKind === 'remote-batch' && upload.remoteBatchSummary && (
+        <div style={{ marginTop: 8, padding: '6px 10px', background: '#e8f5e9', borderRadius: 4, fontSize: '0.82rem' }}>
+          📦 远程融合输入: {upload.remoteBatchSummary.succeeded} 个成功 / {upload.remoteBatchSummary.failed} 个失败
+          {upload.filePath && <span style={{ marginLeft: 8, color: '#666' }}>— 物化文件: {upload.filePath}</span>}
+        </div>
+      )}
+
+      {/* ── Warning for corrupted state ── */}
+      {inputPathInvalid && (
+        <div style={{ marginTop: 8, padding: '6px 10px', background: '#f8d7da', borderRadius: 4, fontSize: '0.85rem', color: '#721c24' }}>
+          ❌ 远程融合结果缺少有效输入文件，请重新获取远程链接。
+        </div>
+      )}
+      {!inputPath && upload.sourceKind === 'remote-batch' && !inputPathInvalid && (
+        <div style={{ marginTop: 8, padding: '6px 10px', background: '#fff3cd', borderRadius: 4, fontSize: '0.85rem' }}>
+          ⚠️ 远程融合结果缺少有效输入文件，请返回上一页重新获取远程链接。
+        </div>
+      )}
+
       {!inputPath && (
         <div className="empty-hint" style={{ marginTop: 8, color: '#888', fontSize: '0.85rem' }}>
           ℹ️ 请先在上传书源页选择文件，或输入本地 JSON 文件路径后再开始处理。
@@ -147,8 +187,8 @@ export default function ProcessPage() {
 
       <div className="config-grid-3" style={{ marginTop: 16 }}>
         <div className="input-group">
-          <label>输出目录</label>
-          <input type="text" value={outDir} onChange={e => setOutDir(e.target.value)} placeholder="例如: output" disabled={running} title="处理结果存放的目录路径（相对项目根目录），所有输出文件将写入此目录下" />
+          <label>输出目录名称</label>
+          <input type="text" value={outDir} onChange={e => setOutDir(e.target.value)} placeholder="例如: my-output-dir" disabled={running} title="结果将保存到项目根目录下的该目录中，例如 out 将保存为 <项目根目录>/out" />
           {outDirEmptyMsg && <div style={{ color: '#c5221f', fontSize: '0.8rem', marginTop: 2 }}>{outDirEmptyMsg}</div>}
         </div>
         <div className="input-group"><label>去重级别</label><select value={dedupeLevel} onChange={e => setDedupeLevel(e.target.value)} disabled={running} title="none=不去重 | exact=完全匹配去重 | url=按URL去重 | conservative=保守去重(推荐) | host=按主机去重(激进) | aggressive=激进去重(危险)">{DEDUPE_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}</select></div>
@@ -182,8 +222,11 @@ export default function ProcessPage() {
         {!outDir && !running && (
           <span style={{ marginLeft: 12, color: '#c5221f', fontSize: '0.85rem' }}>请先填写输出目录</span>
         )}
-        {!inputPath && !running && (
+        {!inputPath && !running && !inputPathBlocked && (
           <span style={{ marginLeft: 12, color: '#c5221f', fontSize: '0.85rem' }}>请先选择输入文件</span>
+        )}
+        {inputPathBlocked && !running && (
+          <span style={{ marginLeft: 12, color: '#c5221f', fontSize: '0.85rem' }}>输入文件无效，请重新上传或获取远程书源</span>
         )}
       </div>
 
@@ -194,6 +237,7 @@ export default function ProcessPage() {
           logs={processTask.logs}
           status={running ? 'running' : processTask.status}
           currentPhase={taskPhase}
+          completedPhases={processTask.completedPhases}
           totalProgress={processTask.totalProgress}
           connProgress={processTask.connProgress}
           searchProgress={processTask.searchProgress}
@@ -228,9 +272,9 @@ export default function ProcessPage() {
 
           {/* ── Actions ── */}
           <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button onClick={() => { window.location.hash = '#results'; }} style={{ fontSize: '0.8rem' }}>📊 查看结果</button>
-            <button onClick={() => { window.location.hash = '#sources'; }} style={{ fontSize: '0.8rem' }}>📋 书源列表</button>
-            <button onClick={() => { window.location.hash = '#audit'; }} style={{ fontSize: '0.8rem' }}>📋 审计中心</button>
+            <button onClick={() => navigate('results')} style={{ fontSize: '0.8rem' }}>📊 查看结果</button>
+            <button onClick={() => navigate('sources')} style={{ fontSize: '0.8rem' }}>📋 书源列表</button>
+            <button onClick={() => navigate('audit')} style={{ fontSize: '0.8rem' }}>📋 审计中心</button>
             <button onClick={() => window.open(`/api/download?file=${encodeURIComponent(resultDir + '/cleaned-sources.json')}`)} style={{ fontSize: '0.8rem' }}>⬇ cleaned-sources.json</button>
             <button onClick={() => window.open(`/api/download?file=${encodeURIComponent(resultDir + '/reports/summary.json')}`)} style={{ fontSize: '0.8rem' }}>⬇ summary.json</button>
           </div>

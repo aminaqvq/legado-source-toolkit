@@ -180,37 +180,32 @@ describe('selector-regex', () => {
 // ── JS Sandbox ──
 
 describe('sandbox', () => {
-  it('should evaluate simple expression', async () => {
-    const { executeJs } = await import('../src/core/rule-engine/sandbox.js');
-    const result = executeJs('1 + 2 * 3');
-    expect(result).toBe('7');
+  it('should reject JS execution by default (security gate)', async () => {
+    const mod = await import('../src/core/rule-engine/sandbox.js');
+    const result = mod.executeJs('1 + 2 * 3');
+    expect(result.status).toBe('BLOCKED_BY_POLICY');
+    expect(result.code).toBe('UNTRUSTED_JS_DISABLED');
+    expect(result.expression).toBe('1 + 2 * 3');
   });
 
-  it('should have access to key variable', async () => {
-    const { executeJs } = await import('../src/core/rule-engine/sandbox.js');
-    const result = executeJs('key.toUpperCase()', { key: '斗破' });
-    expect(result).toBe('斗破');
+  it('should reject all JS execution regardless of content', async () => {
+    const mod = await import('../src/core/rule-engine/sandbox.js');
+    expect(mod.executeJs('typeof process').status).toBe('BLOCKED_BY_POLICY');
+    expect(mod.executeJs('key', { key: 'test' }).status).toBe('BLOCKED_BY_POLICY');
+    expect(mod.executeJs('result.text', { resultContext: { text: 'hello' } }).status).toBe('BLOCKED_BY_POLICY');
   });
 
-  it('should have access to baseUrl', async () => {
-    const { executeJs } = await import('../src/core/rule-engine/sandbox.js');
-    const result = executeJs('baseUrl.toUpperCase()', { baseUrl: 'https://example.com' });
-    expect(result).toBe('HTTPS://EXAMPLE.COM');
+  it('should export SKIPPED_UNSAFE_JS sentinel', async () => {
+    const mod = await import('../src/core/rule-engine/sandbox.js');
+    expect(mod.SKIPPED_UNSAFE_JS).toBe('BLOCKED_BY_POLICY:UNTRUSTED_JS_DISABLED');
   });
 
-  it('should handle result context', async () => {
-    const { executeJs } = await import('../src/core/rule-engine/sandbox.js');
-    const result = executeJs('result.text.substring(0, 4)', {
-      resultContext: { text: 'hello world' },
-    });
-    expect(result).toBe('hell');
-  });
-
-  it('should reject unsafe globals', async () => {
-    const { executeJs, SandboxError } = await import('../src/core/rule-engine/sandbox.js');
-    // require is undefined in sandbox, but process should be as well
-    const result = executeJs('typeof process');
-    expect(result).toBe('undefined');
+  it('should provide clear blocked message for security skip', async () => {
+    const mod = await import('../src/core/rule-engine/sandbox.js');
+    const result = mod.executeJs('42');
+    expect(result.status).toBe('BLOCKED_BY_POLICY');
+    expect(result.message).toContain('permanently disabled');
+    expect(result.expression).toBe('42');
   });
 });
 
@@ -350,6 +345,16 @@ describe('url-resolver edge cases', () => {
       key: 'test',
     });
     expect(result.url).toContain('test');
+  });
+
+  it('should skip JS expressions in URL when unsafe JS is disabled', async () => {
+    const { resolveSearchUrl } = await import('../src/core/rule-engine/url-resolver.js');
+    const result = resolveSearchUrl({
+      searchUrl: '/search?q={{1+1}}',
+      baseUrl: 'https://example.com',
+    });
+    // JS expression silently returns empty when blocked
+    expect(result.url).toBe('https://example.com/search?q=');
   });
 
   it('should replace {{source.bookSourceUrl}}', async () => {

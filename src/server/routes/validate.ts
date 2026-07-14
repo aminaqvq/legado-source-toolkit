@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { readBookSources } from '../../core/parse.js';
+import { readBookSources, readBookSourcesFromUrl } from '../../core/parse.js';
 import { validateStructure } from '../../core/validate-structure.js';
 import { checkConnectivity } from '../../core/validate-online.js';
 import { checkSearchUrl } from '../../core/validate-search.js';
@@ -8,6 +8,7 @@ import { normalizeUrl } from '../../core/normalize-url.js';
 import { classifySource } from '../../core/classify.js';
 import { progress, success, info } from '../../utils/logger.js';
 import { resolveSafeInputPath } from '../security/paths.js';
+import { isRemoteUrl } from '../../core/fetch-remote.js';
 
 export function registerValidateRoutes(app: FastifyInstance): void {
   app.post('/api/validate', async (request, reply) => {
@@ -27,7 +28,9 @@ export function registerValidateRoutes(app: FastifyInstance): void {
 
     try {
       const safePath = resolveSafeInputPath(body.inputPath, process.cwd());
-      const { sources, analyses } = readBookSources(safePath);
+      const { sources, analyses } = isRemoteUrl(safePath)
+        ? await readBookSourcesFromUrl(safePath)
+        : readBookSources(safePath);
 
       // Structure validation
       for (let i = 0; i < sources.length; i++) {

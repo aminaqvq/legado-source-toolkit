@@ -1,10 +1,83 @@
 import type {
   HealthData, InspectData, JobStatus, ProcessFormOptions,
   ProcessSummary, ConsistencyReport, IssuesData, SourceAnalysisItem,
-  UploadResult, UploadPreview, ResultsListEntry,
+  UploadResult, UploadPreview, ResultsListEntry, FetchUrlsResponse,
 } from './api-types';
 
 const API_BASE = '/api';
+
+// ── Safe API response parser ──
+
+export class ApiResponseError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+    public readonly status: number,
+    public readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ApiResponseError';
+  }
+}
+
+async function parseApiResponse<T>(response: Response): Promise<{ success: boolean; data?: T; error?: { code?: string; message?: string } }> {
+  const contentType = response.headers.get('content-type') ?? '';
+  const raw = await response.text();
+  const byteLength = new TextEncoder().encode(raw).byteLength;
+
+  if (!raw.trim()) {
+    throw new ApiResponseError(
+      `API 返回空响应：HTTP ${response.status}`,
+      'EMPTY_API_RESPONSE',
+      response.status,
+      { url: response.url, contentType, byteLength },
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch (cause) {
+    throw new ApiResponseError(
+      `API 返回的 JSON 无效或被截断：HTTP ${response.status}`,
+      'INVALID_API_JSON',
+      response.status,
+      {
+        url: response.url,
+        contentType,
+        byteLength,
+        preview: raw.slice(0, 300),
+        cause: cause instanceof Error ? cause.message : String(cause),
+      },
+    );
+  }
+
+  if (!response.ok) {
+    const apiError =
+      typeof payload === 'object' && payload !== null && 'error' in payload
+        ? (payload as { error?: { code?: string; message?: string } }).error
+        : undefined;
+    throw new ApiResponseError(
+      apiError?.message ?? `API 请求失败：HTTP ${response.status}`,
+      apiError?.code ?? 'API_HTTP_ERROR',
+      response.status,
+      { url: response.url, contentType },
+    );
+  }
+
+  return payload as { success: boolean; data?: T; error?: { code?: string; message?: string } };
+}
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${url}`, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+    ...(options?.body instanceof FormData ? { headers: undefined as unknown as Record<string,string> } : {}),
+  });
+  const payload = await parseApiResponse<T>(res);
+  if (!payload.success) throw new Error(payload.error?.message || '请求失败');
+  return payload.data as T;
+}
 
 async function get<T>(url: string): Promise<T> {
   return request<T>(url);
@@ -16,18 +89,6 @@ async function post<T>(url: string, body?: unknown): Promise<T> {
     body: body ? JSON.stringify(body) : undefined,
   });
 }
-
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${url}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-    ...(options?.body instanceof FormData ? { headers: undefined as unknown as Record<string,string> } : {}),
-  });
-  const json = await res.json();
-  if (!json.success) throw new Error(json.error?.message || '请求失败');
-  return json.data as T;
-}
-
 // ── Health ──
 export async function healthCheck(): Promise<HealthData> { return get('/health'); }
 
@@ -47,14 +108,23 @@ export async function startProcess(inputPath: string, opts: Partial<ProcessFormO
 }
 export async function getJob(id: string): Promise<JobStatus> { return get(`/jobs/${id}`); }
 
+// ── Fetch URLs ──
+export async function fetchUrls(body: {
+  urls: string[];
+  concurrency?: number;
+  timeout?: number;
+}): Promise<FetchUrlsResponse> {
+  return post('/fetch-urls', body);
+}
+
 // ── Upload ──
 export async function uploadFile(file: File): Promise<UploadResult> {
   const form = new FormData();
   form.append('file', file);
   const res = await fetch(`${API_BASE}/upload`, { method: 'POST', body: form });
-  const json = await res.json();
-  if (!json.success) throw new Error(json.error?.message);
-  return json.data;
+  const payload = await parseApiResponse<UploadResult>(res);
+  if (!payload.success) throw new Error(payload.error?.message);
+  return payload.data as UploadResult;
 }
 
 // ── Results ──

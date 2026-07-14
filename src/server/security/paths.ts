@@ -17,11 +17,24 @@ const FORBIDDEN_PATTERNS = [
   /^dist[\\/]/,      // dist/
   /^dist-web[\\/]/,  // dist-web/
   /^reports[\\/]/,   // reports/
-  /^output-/,        // output-* directories
   /^node_modules[\\/]/, // node_modules/
   /^uploads[\\/]\.\./, // uploads/../ traversal
   /^samples[\\/]\.\./, // samples/../ traversal
 ];
+
+/** Project-reserved directory names that cannot be used as output directories. */
+export const OUTPUT_RESERVED_DIRS = new Set([
+  'src', 'web', 'tests', 'uploads', 'samples', 'scripts',
+  'node_modules', 'dist', 'dist-web', '.git', '.github',
+]);
+
+/** Unified output directory resolution result. */
+export interface ResolvedOutputDir {
+  /** The single-level directory name (e.g. "out", "my-result") */
+  name: string;
+  /** Absolute, canonical path to the directory under project root */
+  absolutePath: string;
+}
 
 /**
  * Safely resolve and validate an input file path provided via API.
@@ -43,6 +56,11 @@ export function resolveSafeInputPath(userPath: string, projectRoot: string): str
   }
   if (userPath.includes('\0')) {
     throw new Error('路径包含非法字符');
+  }
+
+  // ── Remote URLs: pass through as-is (no local filesystem validation) ──
+  if (/^https?:\/\//i.test(userPath.trim())) {
+    return userPath.trim();
   }
 
   // ── Resolve to canonical absolute path ──
@@ -128,24 +146,37 @@ export function resolveSafeInputPath(userPath: string, projectRoot: string): str
 
 /**
  * Validate an output directory parameter.
- * Only allows directories starting with "output" under project root.
+ * Accepts a single-level directory name (alphanumeric, hyphens, underscores).
+ * Rejects: reserved dirs, path traversal, absolute paths, hidden dirs,
+ *          multi-level paths with separators.
+ *
+ * @returns ResolvedOutputDir with name and absolutePath
+ * @throws Error with a descriptive message on validation failure
  */
-export function resolveSafeOutputDir(dirParam: string, projectRoot: string): string {
+export function resolveSafeOutputDir(dirParam: string, projectRoot: string): ResolvedOutputDir {
   if (!dirParam || typeof dirParam !== 'string') {
     throw new Error('输出目录参数不能为空');
   }
   if (dirParam.includes('\0') || dirParam.includes('..')) {
     throw new Error('输出目录包含非法字符');
   }
+  if (dirParam.includes('\\') || dirParam.includes('/')) {
+    throw new Error('只支持项目根目录下的单层目录名称，不支持路径分隔符');
+  }
 
-  // Only use the first path component to prevent nested traversal
-  const clean = dirParam.replace(/\\/g, '/').replace(/^\/+/, '').split('/')[0];
+  const clean = dirParam.trim();
 
-  if (!clean.startsWith('output')) {
-    throw new Error('输出目录必须以 output 开头');
+  if (clean.startsWith('.')) {
+    throw new Error('输出目录不能以 . 开头');
+  }
+  if (!/^[\w-]+$/.test(clean)) {
+    throw new Error('输出目录名称只能包含字母、数字、下划线和连字符');
   }
   if (clean.length > 80) {
     throw new Error('输出目录名称过长');
+  }
+  if (OUTPUT_RESERVED_DIRS.has(clean)) {
+    throw new Error(`目录名称 "${clean}" 是项目保留目录，不能用作输出目录`);
   }
 
   const resolved = path.resolve(projectRoot, clean);
@@ -154,5 +185,5 @@ export function resolveSafeOutputDir(dirParam: string, projectRoot: string): str
     throw new Error('输出目录路径越权');
   }
 
-  return resolved;
+  return { name: clean, absolutePath: resolved };
 }

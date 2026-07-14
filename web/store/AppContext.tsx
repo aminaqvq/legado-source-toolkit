@@ -4,12 +4,26 @@ import { normalizeDisplayDir } from '../utils/dirs';
 
 // ── Shared state shape ──
 
+export type SourceKind = 'none' | 'local-upload' | 'local-path' | 'remote-batch';
+
+export interface RemoteBatchSummary {
+  inputCount: number;
+  succeeded: number;
+  failed: number;
+  mergedSourceCount: number;
+}
+
 export interface UploadState {
   uploadId: string;
   filePath: string;
   fileName: string;
   fileSize: number;
   uploaded: boolean;
+  remoteUrls: string[];
+  /** Identifies how the input source was obtained. */
+  sourceKind: SourceKind;
+  /** Summary of remote batch fetch results (only set when sourceKind === 'remote-batch'). */
+  remoteBatchSummary?: RemoteBatchSummary;
 }
 
 export interface ProcessOptionsState {
@@ -36,6 +50,7 @@ export interface ProcessTaskState {
   jobId: string;
   status: 'idle' | 'running' | 'success' | 'failed';
   phase: string;
+  completedPhases: string[];
   logs: string[];
   summary: ProcessSummary | null;
   resultDir: string;
@@ -68,15 +83,15 @@ interface AppContextValue extends AppState {
 
 // ── Defaults ──
 
-const defaultUpload: UploadState = { uploadId: '', filePath: '', fileName: '', fileSize: 0, uploaded: false };
+const defaultUpload: UploadState = { uploadId: '', filePath: '', fileName: '', fileSize: 0, uploaded: false, remoteUrls: [], sourceKind: 'none' };
 const defaultProcessOptions: ProcessOptionsState = {
   outDir: '', dedupe: 'conservative', groupMode: 'category-first',
   concurrency: 32, timeout: 8000, online: true,
-  includeUnknown: false, includeComplex: false, includeUnavailable: false,
+  includeUnknown: false, includeComplex: true, includeUnavailable: false,
   writeNormalizedUrl: false, strict: true,
 };
 const defaultProcessTask: ProcessTaskState = {
-  jobId: '', status: 'idle', phase: '', logs: [], summary: null, resultDir: '', inputPath: '',
+  jobId: '', status: 'idle', phase: '', completedPhases: [], logs: [], summary: null, resultDir: '', inputPath: '',
   totalProgress: 0, phaseProgress: 0, connProgress: null, searchProgress: null,
 };
 
@@ -98,17 +113,22 @@ function saveJSON(key: string, val: unknown) {
 
 function initialState(): AppState {
   const upload = loadJSON<UploadState>(LS_UPLOAD, defaultUpload);
-  // Migrate: if filePath is an absolute path, try to keep basename
-  if (upload.filePath) upload.filePath = normalizeDisplayDir(upload.filePath) || upload.filePath;
+  // Ensure sourceKind exists on restored data
+  if (!('sourceKind' in upload)) (upload as any).sourceKind = 'none';
+  // Migration: detect old [批量获取] display string → clear invalid filePath
+  if (typeof upload.filePath === 'string' && upload.filePath.startsWith('[批量获取]')) {
+    upload.filePath = '';
+    upload.uploaded = false;
+  }
   // If stale upload without uploadId, reset uploaded status
   if (upload.uploaded && !upload.uploadId) {
     upload.uploaded = false;
     upload.uploadId = '';
   }
+  // Ponytail: filePath is a real file path — never pass through normalizeDisplayDir
 
   const rawOpts = loadJSON<Partial<ProcessOptionsState>>(LS_OPTS, {});
-  // Migrate outDir
-  if (rawOpts.outDir) rawOpts.outDir = normalizeDisplayDir(rawOpts.outDir) || '';
+  // Remove normalizeDisplayDir from outDir — let the backend be the sole authority
   const processOptions = Object.assign({}, defaultProcessOptions, rawOpts);
 
   let activeResultDir = loadJSON<string>(LS_RESULTDIR, '');
@@ -150,12 +170,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [setStateAndPersist]);
 
   const setProcessOptions = useCallback((opts: Partial<ProcessOptionsState>) => {
-    const normalized: Partial<ProcessOptionsState> = {};
-    for (const [k, v] of Object.entries(opts)) {
-      if (k === 'outDir' && typeof v === 'string') (normalized as any)[k] = normalizeDisplayDir(v);
-      else (normalized as any)[k] = v;
-    }
-    setStateAndPersist(LS_OPTS, s => ({ processOptions: { ...s.processOptions, ...normalized } }));
+    // Ponytail: backend is the sole authority for outDir validation — preserve raw input
+    setStateAndPersist(LS_OPTS, s => ({ processOptions: { ...s.processOptions, ...opts } }));
   }, [setStateAndPersist]);
 
   const setProcessTask = useCallback((task: Partial<ProcessTaskState>) => {

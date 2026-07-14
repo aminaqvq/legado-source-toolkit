@@ -238,18 +238,56 @@ export function renderLegadoPreFlight(report: ProcessReport): string {
   const { summary, sources } = report;
   const keptSources = sources.filter((s) => s.kept);
 
+  // ── Orthogonal dimension counts ──
   const usableCount = summary.output.availabilityCounts['usable'] || 0;
   const probablyUsable = summary.output.availabilityCounts['probably_usable'] || 0;
+  const complexUnverified = summary.output.availabilityCounts['complex_unverified'] || 0;
+  const unknownCount = summary.output.availabilityCounts['unknown'] || 0;
+  const loginCount = (summary.output.availabilityCounts['login_related'] || 0)
+    + (summary.output.availabilityCounts['needs_login'] || 0);
   const totalOutput = summary.output.total;
 
-  const safeImport = usableCount + probablyUsable;
-  const needsReview = (summary.output.availabilityCounts['complex_unverified'] || 0)
-    + (summary.output.availabilityCounts['login_related'] || 0)
-    + (summary.output.availabilityCounts['needs_login'] || 0);
-  const deadCount = (summary.output.availabilityCounts['dead'] || 0)
-    + (summary.output.availabilityCounts['timeout'] || 0)
-    + (summary.output.availabilityCounts['forbidden'] || 0)
-    + (summary.input.availabilityCounts['invalid'] || 0);
+  // ── Remove/invalid counts from input (all sources) ──
+  const invalidCount = summary.input.availabilityCounts['invalid'] || 0;
+  const timeoutCount = summary.input.availabilityCounts['timeout'] || 0;
+  const forbiddenCount = summary.input.availabilityCounts['forbidden'] || 0;
+  const deadCount = summary.input.availabilityCounts['dead'] || 0;
+  const quarantineNetworkTotal = timeoutCount + forbiddenCount + deadCount;
+  const excludedTotal = summary.input.total - summary.output.total;
+
+  // ── JS scan summary ──
+  const jsCoreSources = keptSources.filter((s) => s.js?.highestRequirement === 'core').length;
+  const jsNetworkSources = keptSources.filter((s) => s.js?.highestRequirement === 'network').length;
+  const jsAnySources = keptSources.filter((s) => s.js?.hasJs).length;
+
+  // ── Non-HTTP identifiers ──
+  const nonHttpIdentifiers = keptSources.filter((s) => {
+    const u = (s.originalUrl || '').trim();
+    return u && !/^https?:\/\//i.test(u);
+  }).length;
+
+  // ── Determine status ──
+  const hasAnomalies =
+    unknownCount > 0 ||
+    (complexUnverified > 0 && jsAnySources > complexUnverified * 0.5) ||
+    nonHttpIdentifiers > 0 ||
+    (summary.removed.duplicateCount === 0 && keptSources.length > 100); // suspicious no-dupe on large set
+
+  let statusClass: string;
+  let statusText: string;
+  if (excludedTotal > summary.output.total) {
+    statusClass = 'caution';
+    statusText = '\u26a0\ufe0f 建议复核 — 超过一半源被排除';
+  } else if (hasAnomalies) {
+    statusClass = 'caution';
+    statusText = '\u26a0\ufe0f 建议复核 — 存在异常项（unknown/JS/non-HTTP ID）';
+  } else if (usableCount + probablyUsable >= totalOutput * 0.7 && nonHttpIdentifiers === 0) {
+    statusClass = 'ready';
+    statusText = '\u2705 Legado \u5bfc\u5165\u51c6\u5907\u5c31\u7eea';
+  } else {
+    statusClass = 'caution';
+    statusText = '\u26a0\ufe0f \u5efa\u8bae\u5148\u590d\u6838\u4e0d\u53ef\u7528\u6e90';
+  }
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -283,25 +321,37 @@ export function renderLegadoPreFlight(report: ProcessReport): string {
   <h2>📊 导入概览</h2>
   <div class="grid">
     <div class="stat"><div class="num">${totalOutput}</div><div class="label">将导入源数</div></div>
-    <div class="stat good"><div class="num">${safeImport}</div><div class="label">可直接使用</div></div>
-    <div class="stat warn"><div class="num">${needsReview}</div><div class="label">需人工复核</div></div>
-    <div class="stat bad"><div class="num">${deadCount}</div><div class="label">已排除（不可用）</div></div>
-    <div class="stat"><div class="num">${summary.removed.duplicateCount}</div><div class="label">去重移除</div></div>
+    <div class="stat good"><div class="num">${usableCount}</div><div class="label">verified usable</div></div>
+    <div class="stat good"><div class="num">${probablyUsable}</div><div class="label">likely usable</div></div>
+    <div class="stat warn"><div class="num">${unknownCount}</div><div class="label">unknown / search failed</div></div>
+    <div class="stat warn"><div class="num">${complexUnverified}</div><div class="label">JS complex</div></div>
+    <div class="stat warn"><div class="num">${loginCount}</div><div class="label">needs login</div></div>
   </div>
 
-  <div class="status ${safeImport >= totalOutput * 0.5 ? 'ready' : 'caution'}">
-    ${safeImport >= totalOutput * 0.5 ? '✅ Legado 导入准备就绪' : '⚠️ 建议先复核不可用源'}
+  <div class="status ${statusClass}">
+    ${statusText}
   </div>
 </div>
 
 <div class="summary">
-  <h2>📁 可用性明细</h2>
+  <h2>🗑️ 排除统计（共 ${excludedTotal} 个）</h2>
+  <div class="grid">
+    <div class="stat bad"><div class="num">${invalidCount}</div><div class="label">structural invalid</div></div>
+    <div class="stat warn"><div class="num">${timeoutCount}</div><div class="label">timeout (quarantine)</div></div>
+    <div class="stat bad"><div class="num">${forbiddenCount}</div><div class="label">forbidden (quarantine)</div></div>
+    <div class="stat bad"><div class="num">${deadCount}</div><div class="label">dead</div></div>
+    <div class="stat"><div class="num">${summary.removed.duplicateCount}</div><div class="label">去重移除</div></div>
+  </div>
+  <p style="color:#888;font-size:13px">合计: ${invalidCount} + ${quarantineNetworkTotal}(网络隔离) + ${summary.removed.duplicateCount}(去重) = ${excludedTotal}</p>
+</div>
+
+<div class="summary">
+  <h2>🔍 JS 复杂度</h2>
   <ul>
-    <li><strong>usable</strong>: ${usableCount} 个 — 可直接在 Legado 中使用</li>
-    <li><strong>probably_usable</strong>: ${probablyUsable} 个 — 大概率可用，建议抽查</li>
-    <li><strong>complex_unverified</strong>: ${summary.output.availabilityCounts['complex_unverified'] || 0} 个 — 含复杂 JS，需在 Legado App 内实测</li>
-    <li><strong>needs_login</strong>: ${(summary.output.availabilityCounts['login_related'] || 0) + (summary.output.availabilityCounts['needs_login'] || 0)} 个 — 需要登录</li>
-    <li><strong>已排除（dead/timeout/forbidden/invalid）</strong>: ${deadCount} 个</li>
+    <li><strong>含 JS 源总数</strong>: ${jsAnySources} 个 (${(jsAnySources/totalOutput*100).toFixed(1)}%)</li>
+    <li><strong>core-flow JS</strong>: ${jsCoreSources} 个 — 核心搜索/解析依赖 JS</li>
+    <li><strong>network JS</strong>: ${jsNetworkSources} 个 — 登录/cookie/header 依赖 JS</li>
+    <li><strong>non-HTTP 标识符</strong>: ${nonHttpIdentifiers} 个 — bookSourceUrl 非 HTTP 格式</li>
   </ul>
 </div>
 
@@ -318,9 +368,12 @@ ${summary.batchValidation ? `
 <div class="summary">
   <h2>📄 输出文件说明</h2>
   <ul>
-    <li><code>legado-import-ready.json</code> — <strong>直接导入 Legado</strong>（字段已校验、元数据已剥离）</li>
-    <li><code>cleaned-sources.json</code> — 含分析元数据的完整输出</li>
+    <li><code>legado-import-ready.json</code> — <strong>直接导入 Legado</strong>（Legado 兼容格式）</li>
+    <li><code>cleaned-sources.json</code> — 与 legado-import-ready.json 内容相同（兼容别名）</li>
+    <li><code>all-sources-reviewed.json</code> — 完整输入审计记录</li>
     <li><code>reports/report.html</code> — 完整处理报告（含过滤/搜索）</li>
+    <li><code>reports/summary.json</code> — 统计摘要</li>
+    <li><code>reports/output-consistency.json</code> — 一致性检查报告</li>
   </ul>
 </div>
 

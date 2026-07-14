@@ -13,17 +13,13 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     proxy: {
-      // Proxy API calls to Fastify backend — use explicit paths so Vite modules
-      // under web/lib/ (previously web/api/) are never intercepted.
-      '/api/health':   { target: 'http://127.0.0.1:5178', changeOrigin: true },
-      '/api/inspect':  { target: 'http://127.0.0.1:5178', changeOrigin: true },
-      '/api/validate': { target: 'http://127.0.0.1:5178', changeOrigin: true },
-      '/api/process':  { target: 'http://127.0.0.1:5178', changeOrigin: true },
-      '/api/upload':   { target: 'http://127.0.0.1:5178', changeOrigin: true },
-      '/api/download': { target: 'http://127.0.0.1:5178', changeOrigin: true },
-      '/api/jobs':     { target: 'http://127.0.0.1:5178', changeOrigin: true },
-      '/api/results':  { target: 'http://127.0.0.1:5178', changeOrigin: true },
-      '/api/uploads':  { target: 'http://127.0.0.1:5178', changeOrigin: true },
+      // All /api/* requests go to Fastify backend on port 5178.
+      // Vite's own module requests (/@vite/, /@react-refresh, /main.tsx, etc.)
+      // are not matched because they don't start with /api.
+      '/api': {
+        target: 'http://127.0.0.1:5178',
+        changeOrigin: true,
+      },
     },
   },
 });

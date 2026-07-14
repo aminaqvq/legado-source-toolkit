@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import type { FastifyError } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
@@ -13,12 +14,14 @@ import { registerFilesRoutes } from './routes/files.js';
 import { registerJobsRoutes } from './routes/jobs.js';
 import { registerResultsRoutes } from './routes/results.js';
 import { registerDebugRoutes } from './routes/debug.js';
+import { registerFetchUrlsRoutes } from './routes/fetch-urls.js';
+import { VERSION } from '../constants/version.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.PORT || '5178', 10);
 const HOST = process.env.HOST || '127.0.0.1';
 
-const app = Fastify({ logger: false });
+const app = Fastify({ logger: false, bodyLimit: 10 * 1024 * 1024 });
 
 // Rate limiting — local tool, generous limits
 await app.register(rateLimit, {
@@ -28,6 +31,20 @@ await app.register(rateLimit, {
     success: false,
     error: { code: 'RATE_LIMIT', message: `请求过于频繁，请稍后再试 (限制: ${context.max}/分钟)` },
   }),
+});
+
+// Global error handler — ensures every response is a valid JSON object
+app.setErrorHandler((error: FastifyError, _request, reply) => {
+  if (reply.sent) return;
+  const status = error.statusCode ?? 500;
+  const message = status >= 500 ? '服务器处理请求失败' : error.message;
+  reply.code(status).type('application/json; charset=utf-8').send({
+    success: false,
+    error: {
+      code: error.code ?? 'INTERNAL_ERROR',
+      message,
+    },
+  });
 });
 
 // CORS — restrict to local dev server origins
@@ -84,7 +101,7 @@ await app.register(multipart, { limits: { fileSize: 100 * 1024 * 1024 } });
 // API routes
 app.get('/api/health', async () => ({
   success: true,
-  data: { status: 'ok', version: '1.2.0' },
+  data: { status: 'ok', version: VERSION },
 }));
 
 registerInspectRoutes(app);
@@ -94,6 +111,7 @@ registerFilesRoutes(app);
 registerJobsRoutes(app);
 registerResultsRoutes(app);
 registerDebugRoutes(app);
+registerFetchUrlsRoutes(app);
 
 // Start
 try {

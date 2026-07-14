@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { readBookSources } from '../../core/parse.js';
+import { readBookSources, readBookSourcesFromUrl } from '../../core/parse.js';
 import { getHostKey } from '../../core/normalize-url.js';
+import { isRemoteUrl } from '../../core/fetch-remote.js';
 import { resolveSafeInputPath } from '../security/paths.js';
 
 export function registerInspectRoutes(app: FastifyInstance): void {
@@ -16,7 +17,9 @@ export function registerInspectRoutes(app: FastifyInstance): void {
 
     try {
       const safePath = resolveSafeInputPath(inputPath, process.cwd());
-      const { sources } = readBookSources(safePath);
+      const { sources } = isRemoteUrl(safePath)
+        ? await readBookSourcesFromUrl(safePath)
+        : readBookSources(safePath);
 
       // Type distribution
       const typeCounts: Record<string, number> = {};

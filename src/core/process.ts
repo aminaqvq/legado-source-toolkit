@@ -1,6 +1,6 @@
 import type { BookSource, AvailabilityStatus } from '../types/book-source.js';
 import type { ProcessOptions, ProcessReport, ProcessSummary, SourceAnalysis, ZoneStats } from '../types/analysis.js';
-import { readBookSources } from './parse.js';
+import { readBookSources, readBookSourcesFromMixed } from './parse.js';
 import { cleanBookSourceName } from './clean-name.js';
 import { normalizeUrl } from './normalize-url.js';
 import { classifySource } from './classify.js';
@@ -21,6 +21,12 @@ import {
 import { heading, info, success, warn, progress, keyValue } from '../utils/logger.js';
 import { runBatchValidation, mapStagesToBatchResult, summarizeBatchValidation } from './batch-validate.js';
 import { validateLegadoCompatibility, autoFixLegadoIssues, stripMetaFields } from './legado-compat.js';
+import { scanSourceForJs } from './js-scan.js';
+import { buildIndependentAssessment } from './assessment.js';
+import { analyzeIdentityCollisions } from './identity-collision.js';
+import { finalizeAssessmentWithIdentity, indexCollisionMembers } from './assessment.js';
+import { buildAssessmentSummary } from './assessment-summary.js';
+import type { SourceAssessment, IdentityCollisionGroup } from '../types/disposition.js';
 import pLimit from 'p-limit';
 import path from 'node:path';
 
@@ -46,27 +52,20 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     ? [options.inputPath, ...options.inputPaths]
     : [options.inputPath];
 
-  let sources: BookSource[] = [];
-  let analyses: SourceAnalysis[] = [];
-  let baseIndex = 0;
+  // Auto-detect URL vs local file. Handles both local files and remote URLs.
+  const { sources, analyses } = await readBookSourcesFromMixed(allPaths);
 
-  for (const filePath of allPaths) {
-    const result = readBookSources(filePath);
-    // Re-base indices so they're unique across files
-    for (let i = 0; i < result.analyses.length; i++) {
-      result.analyses[i].index = baseIndex + i;
-    }
-    sources.push(...result.sources);
-    analyses.push(...result.analyses);
-    baseIndex = sources.length;
-  }
-
-  info(`Found ${sources.length} book source(s) across ${allPaths.length} file(s)`);
-  log(`✓ 找到 ${sources.length} 个书源 (共 ${allPaths.length} 个文件)`);
+  info(`Found ${sources.length} book source(s) across ${allPaths.length} input(s)`);
+  log(`✓ 找到 ${sources.length} 个书源 (共 ${allPaths.length} 个来源)`);
 
   if (sources.length === 0) {
     warn('Input file contains no sources. Exiting.');
     return createEmptyReport();
+  }
+
+  // ═══ Step 1a: Scan all sources for JavaScript (static, no network) ═══
+  for (let i = 0; i < analyses.length; i++) {
+    analyses[i].js = scanSourceForJs(sources[i]);
   }
 
   // ═══ Step 1b: Apply input filters (keepDisabled/onlyEnabled only — URL-based filter after normalization) ═══
@@ -192,22 +191,34 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     let connDone = 0;
     const connectivityTasks = analyses.map((analysis, i) =>
       limit(async () => {
-        const result = await checkConnectivity(sources[i], {
-          timeout: options.timeout,
-          retry: options.retry,
-        });
-        analysis.connectivityStatus = result.status;
-        analysis.connectivityDetail = result.detail;
-        if (typeof result.responseTimeMs === 'number') {
-          analysis.measuredRespondTime = result.responseTimeMs;
+        try {
+          const result = await checkConnectivity(sources[i], {
+            timeout: options.timeout,
+            retry: options.retry,
+          });
+          analysis.connectivityStatus = result.status;
+          analysis.connectivityDetail = result.detail;
+          if (typeof result.responseTimeMs === 'number') {
+            analysis.measuredRespondTime = result.responseTimeMs;
+          }
+          if (result.headerStatus) analysis.headerStatus = result.headerStatus;
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          analysis.connectivityStatus = 'CONNECT_ERROR';
+          analysis.connectivityDetail = `Error: ${msg}`;
         }
-        if (result.headerStatus) analysis.headerStatus = result.headerStatus;
         connDone++;
         options.onProgress?.('connectivity', connDone, analyses.length);
         progress(connDone, analyses.length, 'Connectivity');
       }),
     );
-    await Promise.all(connectivityTasks);
+    try {
+      await Promise.all(connectivityTasks);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log(`⚠ 连通性检查部分失败: ${msg}`);
+      warn(`Connectivity check partial failure: ${msg}`);
+    }
     success('Connectivity checks complete');
     log('✓ 连通性检查完成');
 
@@ -216,17 +227,29 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     let searchDone = 0;
     const searchTasks = analyses.map((analysis, i) =>
       limit(async () => {
-        const result = await checkSearchUrl(sources[i], analysis.inferredGroup, {
-          timeout: options.timeout,
-        });
-        analysis.searchStatus = result.status;
-        analysis.searchDetail = result.detail;
+        try {
+          const result = await checkSearchUrl(sources[i], analysis.inferredGroup, {
+            timeout: options.timeout,
+          });
+          analysis.searchStatus = result.status;
+          analysis.searchDetail = result.detail;
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          analysis.searchStatus = 'SEARCH_FAILED';
+          analysis.searchDetail = `Error: ${msg}`;
+        }
         searchDone++;
         options.onProgress?.('search', searchDone, analyses.length);
         progress(searchDone, analyses.length, 'Search');
       }),
     );
-    await Promise.all(searchTasks);
+    try {
+      await Promise.all(searchTasks);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log(`⚠ 搜索验证部分失败: ${msg}`);
+      warn(`Search validation partial failure: ${msg}`);
+    }
     success('Search checks complete');
     log('✓ 搜索验证完成');
   } else {
@@ -262,6 +285,33 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   }
   success('Scores calculated');
   log('✓ 评分计算完成');
+
+  // ═══ Insert assessment Pass 1 + Pass 2: Build independent assessment + identity collision ═══
+  setPhase('评估与身份分析');
+  log('正在建立独立评估与身份碰撞检测...');
+
+  // Pass 1: Build independent assessment for every source
+  const assessments: SourceAssessment[] = [];
+  for (let i = 0; i < analyses.length; i++) {
+    assessments.push(buildIndependentAssessment(sources[i], analyses[i]));
+  }
+
+  // Pass 2: Analyze identity collisions (before dedupe — must not lose members)
+  const collisionResult = analyzeIdentityCollisions(sources, analyses);
+  const collisionMap = indexCollisionMembers(collisionResult.groups);
+
+  // Map collision info into assessments
+  for (const assessment of assessments) {
+    const info = collisionMap.get(assessment.index);
+    if (info) {
+      assessment.dimensions.identity.collisionGroupId = info.groupId;
+      assessment.dimensions.identity.collisionType = info.collisionType;
+      assessment.dimensions.identity.unresolved = info.unresolved;
+    }
+  }
+
+  info(`Assessment: ${assessments.length} sources, ${collisionResult.groups.length} collision group(s)`);
+  log(`✓ 评估完成: ${assessments.length} 个源, ${collisionResult.groups.length} 个碰撞组`);
 
   // ═══ Step 8: Deduplicate ═══
   setPhase('去重');
@@ -451,14 +501,42 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     log('✓ Legado 兼容性: 全部通过');
   }
 
+  // ═══ Pass 3: Finalize assessment with identity collision info ═══
+  setPhase('最终决议');
+  for (const assessment of assessments) {
+    const info = collisionMap.get(assessment.index);
+    finalizeAssessmentWithIdentity(assessment, info);
+  }
+
+  // Derive kept/removedReason from final disposition (single source of truth)
+  for (let i = 0; i < analyses.length; i++) {
+    const assessment = assessments[i];
+    if (assessment) {
+      const d = assessment.disposition;
+      if (d === 'hard-invalid' || d === 'duplicate-variant') {
+        analyses[i].kept = false;
+        analyses[i].removedReason = `Disposition: ${d} — ${assessment.dispositionReasons.join('; ')}`;
+      }
+    }
+  }
+
+  // Build unified assessment summary
+  const assessmentSummary = buildAssessmentSummary(assessments, collisionResult.groups);
+
   // ═══ Step 11b: Build summary ═══
   const summary = buildSummary(analyses, sources, dedupeResult.groups.length, removedCount, excludedAvail.size > 0, batchValidationSummary);
 
-  const report: ProcessReport = {
-    summary,
+  // Merge assessment data into ProcessReport
+  const mergedSummary = { ...summary, assessmentSummary } as ProcessSummary & { assessmentSummary: typeof assessmentSummary };
+
+  const report: ProcessReport & { assessments?: SourceAssessment[]; collisionGroups?: IdentityCollisionGroup[]; assessmentSummary?: ReturnType<typeof buildAssessmentSummary> } = {
+    summary: mergedSummary,
     sources: analyses,
     duplicates: dedupeResult.groups,
-  };
+    assessments,
+    collisionGroups: collisionResult.groups,
+    assessmentSummary,
+  } as any;
 
   if (options.dryRun) {
     info('Dry run — skipping file output.');
@@ -535,14 +613,14 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   // Legado Pre-Flight report
   writeTextFile(path.join(options.outDir, 'legado-preflight.html'), renderLegadoPreFlight(report));
 
-  // ═══ Output consistency check + detailed reports ═══
-  const consistency = validateOutputConsistency(analyses, finalSources, groups, summary);
-  writeJsonFile(path.join(reportsDir, 'output-consistency.json'), consistency, true);
-
-  // Detailed issue reports
+  // Detailed issue reports (must run before consistency check)
   const dirtyNames = findDirtyNames([...Object.values(groups).flat()]);
   const groupMismatches = buildGroupMismatchReport(groups);
-  const cleanedGroupDiffs = buildCleanedGroupDiffReport(finalSources, groups);
+  const { diffs: cleanedGroupDiffs, skipped: diffSkipped } = buildCleanedGroupDiffReport(finalSources, groups);
+
+  // ═══ Output consistency check (runs after diff generation to include diff count) ═══
+  const consistency = validateOutputConsistency(analyses, finalSources, groups, summary, cleanedGroupDiffs.length);
+  writeJsonFile(path.join(reportsDir, 'output-consistency.json'), consistency, true);
 
   writeJsonFile(path.join(reportsDir, 'dirty-names.json'), dirtyNames, true);
   writeJsonFile(path.join(reportsDir, 'group-mismatches.json'), groupMismatches, true);
@@ -596,7 +674,9 @@ function computeAvailability(
 ): AvailabilityStatus {
   if (analysis.validationStatus === 'STRUCTURE_INVALID') return 'invalid';
 
-  // Login-related
+  // Login-related (but don't override connectivity information — record separately)
+  // We still return these early to maintain backward compat with existing tests.
+  // The orthogonal dimensions are preserved in analysis fields.
   if (analysis.loginStatus === 'needsLogin') return 'needs_login';
   if (analysis.loginStatus === 'loginRelated') return 'login_related';
 
@@ -606,7 +686,7 @@ function computeAvailability(
     return 'unknown';
   }
 
-  // Non-HTTP source but searchUrl is HTTP — at least probably_usable
+  // Non-HTTP source
   if (analysis.connectivityStatus === 'NON_HTTP_SOURCE') {
     if (source.searchUrl && /^https?:\/\//i.test(source.searchUrl)) {
       return 'probably_usable';
@@ -616,21 +696,29 @@ function computeAvailability(
 
   switch (analysis.connectivityStatus) {
     case 'CONNECT_OK':
+      // Search verified → usable
       if (analysis.searchStatus === 'SEARCH_HTTP_OK' || analysis.searchStatus === 'SEARCH_RULE_LIKELY_OK' || analysis.searchStatus === 'SEARCH_PARSE_OK') {
+        // Core JS sources need Legado App verification even if search passed
+        if (analysis.js.highestRequirement === 'core') return 'complex_unverified';
         return 'usable';
       }
+      // JS explicitly skipped by safe mode
       if (analysis.searchStatus === 'SEARCH_COMPLEX_JS_SKIPPED' || analysis.searchStatus === 'SEARCH_SKIPPED_JS') {
         return 'complex_unverified';
       }
       if (analysis.searchStatus === 'SEARCH_TEMPLATE_COMPLEX') {
         return 'complex_unverified';
       }
-      // Main URL OK but search unverified — still probably usable
+      // Static JS detection: core JS without search validation → complex_unverified
+      if (analysis.js.highestRequirement === 'core') return 'complex_unverified';
+      // Note: SEARCH_FAILED is NOT changed to unknown here.
+      // The orthogonal searchStatus=failed is preserved in the analysis object.
+      // Disposition/report layers read searchStatus directly rather than from availability.
+      // Main URL OK but search unverified — likely usable but not verified
       return 'probably_usable';
 
     case 'CONNECT_FORBIDDEN': return 'forbidden';
     case 'CONNECT_DEAD':
-      // Main URL dead but searchUrl might be different and OK
       if (analysis.searchStatus === 'SEARCH_HTTP_OK' || analysis.searchStatus === 'SEARCH_RULE_LIKELY_OK') {
         return 'probably_usable';
       }
@@ -646,10 +734,12 @@ function buildZoneStats(analyses: SourceAnalysis[], sources: BookSource[], which
   const categoryCounts: Record<string, number> = {};
   const availabilityCounts: Record<string, number> = {};
   const typeCounts: Record<string, number> = {};
-  let totalRespTime = 0;
-  let respCount = 0;
+  const respTimes: number[] = [];
   let totalMeasuredTime = 0;
   let measuredCount = 0;
+
+  // Maximum reasonable response time in ms (2 minutes)
+  const MAX_VALID_RESPOND_TIME = 120_000;
 
   for (const a of filtered) {
     categoryCounts[a.inferredGroup] = (categoryCounts[a.inferredGroup] || 0) + 1;
@@ -657,23 +747,38 @@ function buildZoneStats(analyses: SourceAnalysis[], sources: BookSource[], which
     availabilityCounts[a.availability] = (availabilityCounts[a.availability] || 0) + 1;
     const src = sources[a.index];
     const rt = src?.respondTime;
-    if (typeof rt === 'number' && rt >= 0) {
-      totalRespTime += rt;
-      respCount++;
+    // Validate respondTime: must be finite, non-negative, ≤ MAX_VALID_RESPOND_TIME.
+    // Rejects timestamps (Date.now() is ~1.7e12), sentinels (18_000_000), NaN, Infinity.
+    if (typeof rt === 'number' && Number.isFinite(rt) && rt >= 0 && rt <= MAX_VALID_RESPOND_TIME) {
+      respTimes.push(rt);
     }
-    if (typeof a.measuredRespondTime === 'number' && a.measuredRespondTime >= 0) {
+    if (typeof a.measuredRespondTime === 'number' && Number.isFinite(a.measuredRespondTime) && a.measuredRespondTime >= 0) {
       totalMeasuredTime += a.measuredRespondTime;
       measuredCount++;
     }
   }
+
+  // Compute median, p90, p95 for respond times
+  const sorted = [...respTimes].sort((a, b) => a - b);
+  const count = sorted.length;
+  const median = count > 0 ? percentile(sorted, 0.5) : 0;
+  const p90 = count > 0 ? percentile(sorted, 0.9) : 0;
+  const p95 = count > 0 ? percentile(sorted, 0.95) : 0;
+  const avg = count > 0 ? Math.round(sorted.reduce((s, v) => s + v, 0) / count) : 0;
+
   return {
     total: filtered.length,
     categoryCounts,
     availabilityCounts,
     typeCounts,
-    averageRespondTime: respCount > 0 ? Math.round(totalRespTime / respCount) : 0,
+    averageRespondTime: avg,
     measuredAverageRespondTime: measuredCount > 0 ? Math.round(totalMeasuredTime / measuredCount) : null,
   };
+}
+
+function percentile(sorted: number[], p: number): number {
+  const idx = Math.ceil(p * sorted.length) - 1;
+  return sorted[Math.max(0, Math.min(sorted.length - 1, idx))];
 }
 
 function buildSummary(

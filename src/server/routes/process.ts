@@ -5,10 +5,52 @@ import type { ProcessOptions } from '../../types/analysis.js';
 import { resolveSafeInputPath, resolveSafeOutputDir } from '../security/paths.js';
 import { normalizeValidateMode } from '../../core/batch-validate.js';
 import type { BatchValidationMode } from '../../types/book-source.js';
+import { FetchRemoteError } from '../../core/fetch-remote.js';
+import { z } from 'zod';
+
+const PROCESS_BODY_SCHEMA = z.object({
+  inputPath: z.string().min(1, '需要输入路径').max(4096, '输入路径过长'),
+  inputPaths: z.array(z.string().min(1).max(4096)).max(20, '最多20个额外输入').optional(),
+  outDir: z.string().max(256).optional(),
+  online: z.boolean().optional(),
+  dedupeLevel: z.enum(['none', 'exact', 'url', 'conservative', 'host', 'aggressive']).optional(),
+  groupMode: z.enum(['category-first', 'preserve', 'append', 'overwrite']).optional(),
+  nameMode: z.enum(['loose', 'strict', 'smart']).optional(),
+  concurrency: z.number().int().min(1).max(50).optional(),
+  batchConcurrency: z.number().int().min(1).max(100).optional(),
+  timeout: z.number().int().min(1000).max(300000).optional(),
+  retry: z.number().int().min(0).max(10).optional(),
+  dryRun: z.boolean().optional(),
+  writeMeta: z.boolean().optional(),
+  outputFormat: z.enum(['pretty', 'minified']).optional(),
+  keepDisabled: z.boolean().optional(),
+  onlyEnabled: z.boolean().optional(),
+  includeNonHttp: z.boolean().optional(),
+  keepLatinWhenNeeded: z.boolean().optional(),
+  allowRiskyDedupe: z.boolean().optional(),
+  includeUnknown: z.boolean().optional(),
+  includeComplex: z.boolean().optional(),
+  includeUnavailable: z.boolean().optional(),
+  writeNormalizedUrl: z.boolean().optional(),
+  strict: z.boolean().optional(),
+  validateMode: z.string().optional(),
+});
 
 export function registerProcessRoutes(app: FastifyInstance): void {
   app.post('/api/process', async (request, reply) => {
-    const body = request.body as Partial<ProcessOptions> & { inputPath: string };
+    // ── Zod schema validation upfront ──
+    const parsed = PROCESS_BODY_SCHEMA.safeParse(request.body);
+    if (!parsed.success) {
+      const firstErr = parsed.error.errors[0];
+      return reply.status(400).send({
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `${firstErr.path.join('.')}: ${firstErr.message}`,
+        },
+      });
+    }
+    const body = parsed.data as Partial<ProcessOptions> & { inputPath: string };
 
     if (!body.inputPath) {
       return reply.status(400).send({
@@ -17,7 +59,9 @@ export function registerProcessRoutes(app: FastifyInstance): void {
       });
     }
 
-    // Validate inputPath synchronously before spawning async job
+    // ── Validate all inputs BEFORE creating job ──
+
+    // Validate inputPath
     let safeInputPath: string;
     try {
       safeInputPath = resolveSafeInputPath(body.inputPath, process.cwd());
@@ -28,31 +72,42 @@ export function registerProcessRoutes(app: FastifyInstance): void {
       });
     }
 
+    // Validate additional inputPaths
+    const extraInputPaths: string[] = [];
+    if (Array.isArray(body.inputPaths) && body.inputPaths.length > 0) {
+      for (let i = 0; i < body.inputPaths.length; i++) {
+        const p = body.inputPaths[i];
+        if (typeof p !== 'string') {
+          return reply.status(400).send({
+            success: false,
+            error: { code: 'INVALID_INPUT', message: `inputPaths[${i}] 必须是字符串` },
+          });
+        }
+        try {
+          extraInputPaths.push(resolveSafeInputPath(p, process.cwd()));
+        } catch (err: unknown) {
+          return reply.status(400).send({
+            success: false,
+            error: { code: 'FORBIDDEN', message: `inputPaths[${i}]: ${err instanceof Error ? err.message : '路径不合法'}` },
+          });
+        }
+      }
+    }
+
     // Validate outDir
-    const outDir = body.outDir || './output-ui';
+    const outDir = body.outDir || 'output-ui';
     let safeOutDir: string;
+    let displayDir: string;
     try {
-      safeOutDir = resolveSafeOutputDir(outDir, process.cwd());
+      const resolved = resolveSafeOutputDir(outDir, process.cwd());
+      safeOutDir = resolved.absolutePath;
+      displayDir = resolved.name;
     } catch (err: unknown) {
       return reply.status(400).send({
         success: false,
         error: { code: 'FORBIDDEN', message: err instanceof Error ? err.message : '输出目录不合法' },
       });
     }
-
-    // Get relative display dir from the user-provided value
-    const displayDir = (() => {
-      const raw = body.outDir || 'output-ui';
-      const cleaned = raw.replace(/\\/g, '/').replace(/^\/+/, '').replace(/^\.\//, '');
-      const first = cleaned.split('/')[0];
-      return first || 'output-ui';
-    })();
-
-    const jobId = crypto.randomUUID();
-    jobStore.create(jobId);
-    jobStore.setInputPath(jobId, safeInputPath);
-    jobStore.setResultDir(jobId, safeOutDir);
-    jobStore.setDisplayResultDir(jobId, displayDir);
 
     // Validate validateMode
     const rawValidateMode: unknown = body.validateMode;
@@ -90,9 +145,25 @@ export function registerProcessRoutes(app: FastifyInstance): void {
       batchConcurrency = n;
     }
 
+    // ── Create job (after all validation) ──
+
+    const jobId = crypto.randomUUID();
+    const created = jobStore.create(jobId);
+    if (!created) {
+      return reply.status(429).send({
+        success: false,
+        error: { code: 'JOB_LIMIT', message: '已有任务正在运行，请等待完成后再试' },
+      });
+    }
+
+    jobStore.setInputPath(jobId, safeInputPath);
+    jobStore.setResultDir(jobId, safeOutDir);
+    jobStore.setDisplayResultDir(jobId, displayDir);
+
     // Run async — don't await
     processSources({
       inputPath: safeInputPath,
+      inputPaths: extraInputPaths.length > 0 ? extraInputPaths : undefined,
       outDir: safeOutDir,
       online: body.online ?? false,
       dedupeLevel: body.dedupeLevel ?? 'conservative',
@@ -127,6 +198,10 @@ export function registerProcessRoutes(app: FastifyInstance): void {
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : '处理失败';
         jobStore.fail(jobId, message);
+        // Propagate structured error info when available
+        if (err instanceof FetchRemoteError) {
+          jobStore.setStructuredError(jobId, err.errorCode, err.errorDetails);
+        }
       });
 
     // Start status

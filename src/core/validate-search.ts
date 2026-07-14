@@ -3,7 +3,7 @@ import { COMPLEX_JS_PATTERNS } from '../constants/keywords.js';
 import { DEFAULT_SEARCH_KEYWORDS, DEFAULT_TIMEOUT, DEFAULT_USER_AGENT } from '../constants/defaults.js';
 import { parseHeaderField } from '../utils/safe-json.js';
 import { isHttpUrl, looksLikeDomain } from './normalize-url.js';
-import { isSafeURL, filterCustomHeaders } from './validate-online.js';
+import { secureFetch } from './secure-http-client.js';
 
 export interface SearchCheckOptions {
   timeout?: number;
@@ -106,7 +106,7 @@ export async function checkSearchUrl(
     return { status: 'SEARCH_UNVERIFIED', detail: `Search URL is not HTTP: ${finalUrl.substring(0, 80)}` };
   }
 
-  // ── Execute HTTP request ──
+  // ── Execute HTTP request via SSRF-safe client ──
   const timeout = options.timeout ?? DEFAULT_TIMEOUT;
   const userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
   const headers: Record<string, string> = {
@@ -119,51 +119,31 @@ export async function checkSearchUrl(
   // Filter dangerous headers from source
   try {
     const custom = parseHeaderField(source.header);
-    const safe = filterCustomHeaders(custom);
-    Object.assign(headers, safe);
-  } catch { /* ignore — header already recorded elsewhere */ }
-
-  // SSRF check
-  const safety = await isSafeURL(finalUrl, false);
-  if (!safety.safe) {
-    return { status: 'SEARCH_FAILED', detail: `SSRF blocked: ${safety.error}` };
-  }
+    for (const [k, v] of Object.entries(custom)) {
+      const lk = k.toLowerCase();
+      if (!['host','content-length','connection','proxy-authorization','authorization','cookie','x-forwarded-for','x-forwarded-host','x-real-ip','x-auth-token','x-api-key'].includes(lk)) {
+        headers[k] = v;
+      }
+    }
+  } catch { /* ignore */ }
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
+    const sr = await secureFetch(finalUrl, {
+      timeout,
+      connectTimeout: timeout,
+      idleTimeout: timeout,
+      maxBodyBytes: 256 * 1024,
+      maxRedirects: 5,
+      userAgent,
+      headers,
+      method,
+      body: method === 'POST' ? (body || `searchkey=${encodeURIComponent(keyword)}`) : undefined,
+      allowPrivate: false,
+    });
 
-    let response: Response;
-    try {
-      response = await fetch(finalUrl, {
-        method,
-        headers,
-        body: method === 'POST' ? (body || `searchkey=${encodeURIComponent(keyword)}`) : undefined,
-        signal: controller.signal,
-        redirect: 'follow',
-      });
-    } finally {
-      clearTimeout(timeoutId);
-    }
+    const respBody = sr.body || '';
 
-    // Read max 256KB to avoid memory pressure
-    const bodyChunks: Uint8Array[] = [];
-    const reader = response.body?.getReader();
-    if (reader) {
-      let totalRead = 0;
-      const MAX_BYTES = 256 * 1024;
-      try {
-        while (totalRead < MAX_BYTES) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          bodyChunks.push(value);
-          totalRead += value.length;
-        }
-      } finally { reader.releaseLock(); }
-    }
-    const respBody = Buffer.concat(bodyChunks).toString('utf-8');
-
-    if (response.ok && respBody.length > 50) {
+    if (sr.status >= 200 && sr.status < 300 && respBody.length > 50 && !sr.error) {
       // Light parsing: detect error pages
       if (isErrorPage(respBody)) {
         return { status: 'SEARCH_FAILED', detail: 'Response appears to be an error/captcha/login page', responseSize: respBody.length };
@@ -180,12 +160,16 @@ export async function checkSearchUrl(
 
       const bookListRule = source.ruleSearch?.bookList;
       if (bookListRule && respBody.length > 200) {
-        return { status: 'SEARCH_RULE_LIKELY_OK', detail: `HTTP ${response.status}, size ${respBody.length}`, responseSize: respBody.length };
+        return { status: 'SEARCH_RULE_LIKELY_OK', detail: `HTTP ${sr.status}, size ${respBody.length}`, responseSize: respBody.length };
       }
-      return { status: 'SEARCH_HTTP_OK', detail: `HTTP ${response.status}, size ${respBody.length}`, responseSize: respBody.length };
+      return { status: 'SEARCH_HTTP_OK', detail: `HTTP ${sr.status}, size ${respBody.length}`, responseSize: respBody.length };
     }
 
-    return { status: 'SEARCH_UNVERIFIED', detail: `HTTP ${response.status}, size ${respBody.length}`, responseSize: respBody.length };
+    if (sr.error) {
+      return { status: 'SEARCH_FAILED', detail: sr.error.includes('timeout') ? `Timeout: ${sr.error}` : `Error: ${sr.error}` };
+    }
+
+    return { status: 'SEARCH_UNVERIFIED', detail: `HTTP ${sr.status}, size ${respBody.length}`, responseSize: respBody.length };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('abort') || msg.includes('timeout')) {
