@@ -414,3 +414,8 @@ pnpm dev process samples/sample.json --clean-legado
 
 ```bash
 pnpm dev clean-name samples/sample.json --name-mode zh
+
+
+## P1 release verification
+
+Current development-only P1 evidence is recorded in eports/p1-final/ and docs/remediation/P1-FINAL-REPORT.md. It is not a formal release: full Windows smoke, a product icon, a clean commit, and dependency-audit remediation remain required.

@@ -1,21 +1,44 @@
 import type { FastifyInstance } from 'fastify';
+import fs from 'node:fs';
+import path from 'node:path';
 import { processSources } from '../../core/process.js';
-import { jobStore } from '../services/job-store.js';
+import { JobStore, jobStore } from '../services/job-store.js';
+import type { ArtifactRepository } from '../services/artifact-repository.js';
 import type { ProcessOptions } from '../../types/analysis.js';
 import { resolveSafeInputPath, resolveSafeOutputDir } from '../security/paths.js';
 import { normalizeValidateMode } from '../../core/batch-validate.js';
 import type { BatchValidationMode } from '../../types/book-source.js';
+import { splitProcessOptions, type SimpleProcessOptions } from '../../contracts/simple-process-options.js';
 import { FetchRemoteError } from '../../core/fetch-remote.js';
 import { z } from 'zod';
 
+const SIMPLE_PROCESS_OPTIONS_SCHEMA = z.object({
+  schemaVersion: z.literal(1),
+  outputScope: z.enum(['verified-only', 'recommended', 'maximum']),
+  dedupeMode: z.enum(['keep-all', 'same-url-best', 'comprehensive-best']),
+  nameMode: z.enum(['cautious', 'standard', 'pure']),
+  groupingMode: z.enum(['preserve', 'auto']),
+  resultName: z.string().min(1, '需要结果名称').max(256, '结果名称过长'),
+  advanced: z.object({
+    validationMode: z.enum(['reuse-snapshot', 'revalidate']),
+    concurrency: z.enum(['auto', 'stable', 'fast']),
+    appendQualityStars: z.boolean(),
+  }),
+});
+
 const PROCESS_BODY_SCHEMA = z.object({
   inputPath: z.string().min(1, '需要输入路径').max(4096, '输入路径过长'),
+  simpleOptions: SIMPLE_PROCESS_OPTIONS_SCHEMA.optional(),
   inputPaths: z.array(z.string().min(1).max(4096)).max(20, '最多20个额外输入').optional(),
   outDir: z.string().max(256).optional(),
   online: z.boolean().optional(),
-  dedupeLevel: z.enum(['none', 'exact', 'url', 'conservative', 'host', 'aggressive']).optional(),
-  groupMode: z.enum(['category-first', 'preserve', 'append', 'overwrite']).optional(),
-  nameMode: z.enum(['loose', 'strict', 'smart']).optional(),
+  dedupeLevel: z.enum(['none', 'exact', 'url', 'conservative', 'host', 'aggressive', 'rule-fingerprint']).optional(),
+  groupMode: z.enum(['category-first', 'preserve', 'append', 'overwrite', 'report-only']).optional(),
+  nameMode: z.enum(['cautious', 'standard', 'pure', 'zh-only', 'loose']).optional(),
+  appendQualityStars: z.boolean().optional(),
+  outputScope: z.enum(['verified-only', 'recommended', 'maximum']).optional(),
+  nameDecisions: z.array(z.object({ sourceIndex: z.number().int().min(0), selectedName: z.string().min(1).max(512), selectedMode: z.enum(['original', 'cautious', 'standard', 'pure', 'manual']), reason: z.string().min(1).max(512), sourceFingerprint: z.string().length(16) })).max(10000).optional(),
+  dedupeDecisions: z.array(z.object({ groupId: z.number().int().min(0), retainedIndices: z.array(z.number().int().min(0)).max(10000), notDuplicate: z.boolean().optional(), reason: z.string().min(1).max(512), groupFingerprint: z.string().length(16) })).max(10000).optional(),
   concurrency: z.number().int().min(1).max(50).optional(),
   batchConcurrency: z.number().int().min(1).max(100).optional(),
   timeout: z.number().int().min(1000).max(300000).optional(),
@@ -36,7 +59,29 @@ const PROCESS_BODY_SCHEMA = z.object({
   validateMode: z.string().optional(),
 });
 
-export function registerProcessRoutes(app: FastifyInstance): void {
+function registerInitialArtifacts(artifactRepository: ArtifactRepository, workspaceRoot: string, resultDir: string, jobId: string, report: Awaited<ReturnType<typeof processSources>>): void {
+  const register = (relativePath: string, artifactType: Parameters<ArtifactRepository['registerFile']>[0]['artifactType'], mediaType = 'application/json') => {
+    const absolutePath = path.join(resultDir, relativePath);
+    if (fs.existsSync(absolutePath)) artifactRepository.registerFile({ jobId, artifactType, absolutePath, mediaType, safeDownloadName: path.basename(relativePath) });
+  };
+  register('reports/validation-snapshot.json', 'validation_snapshot');
+  register('cleaned-sources.json', 'initial_export');
+  register('legado-import-ready.json', 'initial_export');
+  register('reports/summary.json', 'verification_report');
+  register('reports/output-consistency.json', 'verification_report');
+  register('reports/risky.json', 'risk_report');
+  register('reports/duplicates.json', 'dedupe_report');
+  register('reports/name-cleaning.json', 'name_cleaning_report');
+  register('reports/transformations.json', 'url_rewrite_report');
+  register('reports/process-report.json', 'processing_report');
+  const manifest = report.initialExport?.manifest;
+  if (manifest) {
+    artifactRepository.registerExportManifest(workspaceRoot, resultDir, manifest, jobId, 'initial_export');
+    register(`exports/${manifest.exportId}/export-manifest.json`, 'manifest');
+  }
+}
+
+export function registerProcessRoutes(app: FastifyInstance, store: JobStore = jobStore, artifactRepository?: ArtifactRepository): void {
   app.post('/api/process', async (request, reply) => {
     // ── Zod schema validation upfront ──
     const parsed = PROCESS_BODY_SCHEMA.safeParse(request.body);
@@ -50,7 +95,10 @@ export function registerProcessRoutes(app: FastifyInstance): void {
         },
       });
     }
-    const body = parsed.data as Partial<ProcessOptions> & { inputPath: string };
+    const body = parsed.data as Partial<ProcessOptions> & { inputPath: string; simpleOptions?: SimpleProcessOptions };
+    // Simple Web options split into validation runtime settings and an initial
+    // snapshot-v2 export profile. They never select the legacy dedupe engine.
+    const simpleSplit = body.simpleOptions ? splitProcessOptions(body.simpleOptions) : undefined;
 
     if (!body.inputPath) {
       return reply.status(400).send({
@@ -64,7 +112,7 @@ export function registerProcessRoutes(app: FastifyInstance): void {
     // Validate inputPath
     let safeInputPath: string;
     try {
-      safeInputPath = resolveSafeInputPath(body.inputPath, process.cwd());
+      safeInputPath = resolveSafeInputPath(body.inputPath, app.workspaceRoot);
     } catch (err: unknown) {
       return reply.status(400).send({
         success: false,
@@ -84,7 +132,7 @@ export function registerProcessRoutes(app: FastifyInstance): void {
           });
         }
         try {
-          extraInputPaths.push(resolveSafeInputPath(p, process.cwd()));
+          extraInputPaths.push(resolveSafeInputPath(p, app.workspaceRoot));
         } catch (err: unknown) {
           return reply.status(400).send({
             success: false,
@@ -95,11 +143,11 @@ export function registerProcessRoutes(app: FastifyInstance): void {
     }
 
     // Validate outDir
-    const outDir = body.outDir || 'output-ui';
+    const outDir = body.simpleOptions?.resultName || body.outDir || 'output-ui';
     let safeOutDir: string;
     let displayDir: string;
     try {
-      const resolved = resolveSafeOutputDir(outDir, process.cwd());
+      const resolved = resolveSafeOutputDir(outDir, app.workspaceRoot);
       safeOutDir = resolved.absolutePath;
       displayDir = resolved.name;
     } catch (err: unknown) {
@@ -148,7 +196,7 @@ export function registerProcessRoutes(app: FastifyInstance): void {
     // ── Create job (after all validation) ──
 
     const jobId = crypto.randomUUID();
-    const created = jobStore.create(jobId);
+    const created = store.create(jobId);
     if (!created) {
       return reply.status(429).send({
         success: false,
@@ -156,20 +204,30 @@ export function registerProcessRoutes(app: FastifyInstance): void {
       });
     }
 
-    jobStore.setInputPath(jobId, safeInputPath);
-    jobStore.setResultDir(jobId, safeOutDir);
-    jobStore.setDisplayResultDir(jobId, displayDir);
+    store.setInputPath(jobId, safeInputPath);
+    store.setResultDir(jobId, safeOutDir);
+    store.setDisplayResultDir(jobId, displayDir);
+    store.setCompletionRequiresArtifacts(jobId, !(body.dryRun ?? false));
 
     // Run async — don't await
     processSources({
       inputPath: safeInputPath,
       inputPaths: extraInputPaths.length > 0 ? extraInputPaths : undefined,
       outDir: safeOutDir,
-      online: body.online ?? false,
+      // The simple UI uses its validationMode default; explicit API `online: false`
+      // remains available for controlled local/offline test and recovery workflows.
+      online: body.online ?? simpleSplit?.validationOptions.online ?? false,
+      // A simple request never lets legacy dedupe affect validation or export.
       dedupeLevel: body.dedupeLevel ?? 'conservative',
       groupMode: body.groupMode ?? 'category-first',
-      nameMode: body.nameMode ?? 'loose',
-      concurrency: body.concurrency ?? 16,
+      nameMode: body.nameMode ?? 'standard',
+      appendQualityStars: simpleSplit?.validationOptions.appendQualityStars ?? body.appendQualityStars ?? false,
+      // Simple requests take precedence; legacy include flags remain compatible.
+      outputScope: simpleSplit?.validationOptions.outputScope ?? body.outputScope ?? (body.includeUnknown !== undefined || body.includeComplex !== undefined || body.includeUnavailable !== undefined ? undefined : 'recommended'),
+      initialExportProfile: simpleSplit?.exportProfile,
+      nameDecisions: body.nameDecisions,
+      dedupeDecisions: body.dedupeDecisions,
+      concurrency: simpleSplit?.validationOptions.concurrency ?? body.concurrency ?? 16,
       timeout: body.timeout ?? 8000,
       retry: body.retry ?? 1,
       dryRun: body.dryRun ?? false,
@@ -179,33 +237,44 @@ export function registerProcessRoutes(app: FastifyInstance): void {
       onlyEnabled: body.onlyEnabled ?? false,
       includeNonHttp: body.includeNonHttp ?? true,
       keepLatinWhenNeeded: body.keepLatinWhenNeeded ?? false,
-      allowRiskyDedupe: body.allowRiskyDedupe ?? false,
-      includeUnknown: body.includeUnknown ?? false,
-      includeComplex: body.includeComplex ?? false,
-      includeUnavailable: body.includeUnavailable ?? false,
-      writeNormalizedUrl: body.writeNormalizedUrl ?? false,
-      strict: body.strict ?? false,
+      allowRiskyDedupe: simpleSplit?.validationOptions.allowRiskyDedupe ?? body.allowRiskyDedupe ?? false,
+      keepDuplicateVariants: simpleSplit?.validationOptions.keepDuplicateVariants,
+      includeUnknown: simpleSplit?.validationOptions.includeUnknown ?? body.includeUnknown ?? false,
+      includeComplex: simpleSplit?.validationOptions.includeComplex ?? body.includeComplex ?? false,
+      includeUnavailable: simpleSplit?.validationOptions.includeUnavailable ?? body.includeUnavailable ?? false,
+      writeNormalizedUrl: simpleSplit?.validationOptions.writeNormalizedUrl ?? body.writeNormalizedUrl ?? false,
+      strict: simpleSplit?.validationOptions.strict ?? body.strict ?? false,
       validateMode: resolvedValidateMode,
       batchConcurrency,
       // ── GUI progress callbacks ──
-      onPhaseChange: (phase: string) => jobStore.setPhase(jobId, phase),
-      onLog: (message: string) => jobStore.addLog(jobId, message),
-      onProgress: (label, done, total) => jobStore.updateProgress(jobId, label, done, total),
+      onPhaseChange: (phase: string) => store.setPhase(jobId, phase),
+      onLog: (message: string) => store.addLog(jobId, message),
+      onProgress: (label, done, total) => store.updateProgress(jobId, label, done, total),
+      onSourceTotal: total => store.setSourceTotal(jobId, total),
+      onSourceComplete: sourceId => store.completeSource(jobId, sourceId),
+      onArtifacts: artifacts => store.setArtifacts(jobId, artifacts),
+      shouldCancel: () => store.isCancelled(jobId),
     })
       .then((report) => {
-        jobStore.complete(jobId, report);
+        if (artifactRepository && !(body.dryRun ?? false)) registerInitialArtifacts(artifactRepository, app.workspaceRoot, safeOutDir, jobId, report);
+        store.complete(jobId, report);
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : '处理失败';
-        jobStore.fail(jobId, message);
+        if (message === 'JOB_CANCELLED' || store.isCancelled(jobId)) return;
+        // Snapshot-v2 persists validation before its first export. Preserve the
+        // recovery boundary when that offline export fails.
+        const snapshotPath = path.join(safeOutDir, 'reports', 'validation-snapshot.json');
+        if (simpleSplit && fs.existsSync(snapshotPath)) store.markValidatedExportFailed(jobId, message);
+        else store.fail(jobId, { code: 'PROCESS_FAILED', message, stage: store.get(jobId)?.stage ?? 'analyzing', retryable: false });
         // Propagate structured error info when available
         if (err instanceof FetchRemoteError) {
-          jobStore.setStructuredError(jobId, err.errorCode, err.errorDetails);
+          store.setStructuredError(jobId, err.errorCode, err.errorDetails);
         }
       });
 
     // Start status
-    jobStore.start(jobId);
+    store.start(jobId);
 
     return {
       success: true,

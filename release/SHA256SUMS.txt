@@ -1,0 +1,5 @@
+55fbb118f98b257fd0001952d67618a17066b82544a34a84838c832f3c4465bb  Legado-Source-Toolkit-Portable-1.6.0-rc.1-x64.exe
+cd19aa7b4289a425be314da86e65c3eed52a96c196d2f8dabc70b0d8498a9a9a  Legado-Source-Toolkit-Setup-1.6.0-rc.1-x64.exe
+d2d8a6da5a647dd2c36762c020d659f4c3a2cb37ca14aa73b3c09c8cbd7e2572  Legado-Source-Toolkit-Setup-1.6.0-rc.1-x64.exe.blockmap
+95b03407d2ff7e27a5a0008758fee2df9ac8a4cf6f9db4220f7b29727c52ff78  win-unpacked/Legado Source Toolkit.exe
+9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37  win-unpacked/resources/elevate.exe

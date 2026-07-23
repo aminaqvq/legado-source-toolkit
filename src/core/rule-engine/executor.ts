@@ -978,9 +978,10 @@ function applyReplace(
 ): string {
   if (!pattern || replacement === undefined) return text;
   try {
-    const re = new RegExp(pattern, firstOnly ? '' : 'g');
-    return text.replace(re, replacement);
+    return regexReplace(text, pattern, replacement, firstOnly).text;
   } catch {
+    // Rule execution remains fail-closed at the selector boundary: unsafe or
+    // invalid user regex cannot alter the current pipeline value.
     return text;
   }
 }

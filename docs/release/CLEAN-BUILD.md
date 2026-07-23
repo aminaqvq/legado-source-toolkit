@@ -1,0 +1,1 @@
+# Clean Build`n`nCreate a source-only snapshot, run `pnpm install --frozen-lockfile`, then serialize heavy Vitest verification on constrained Windows hosts with `--no-file-parallelism --maxWorkers=1`.

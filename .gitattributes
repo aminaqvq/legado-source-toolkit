@@ -1,0 +1,5 @@
+release/**/*.exe filter=lfs diff=lfs merge=lfs -text
+release/**/*.blockmap filter=lfs diff=lfs merge=lfs -text
+release/win-unpacked/** filter=lfs diff=lfs merge=lfs -text
+*.blockmap filter=lfs diff=lfs merge=lfs -text
+*.exe filter=lfs diff=lfs merge=lfs -text

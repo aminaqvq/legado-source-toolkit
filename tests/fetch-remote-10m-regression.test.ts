@@ -6,11 +6,10 @@
  * fetch-remote-size-limit.test.ts.
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { FakeSecureHttpTransport } from './helpers/fake-secure-http-transport.js';
 
 describe('fetch-remote 10.8 MiB regression', () => {
-  afterEach(() => { vi.restoreAllMocks(); });
-
   it('should accept 10,883,099 bytes within the real 50 MiB default limit', async () => {
     // Import the real module (no mock active in this file)
     const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
@@ -25,14 +24,13 @@ describe('fetch-remote 10.8 MiB regression', () => {
     const buf = encoder.encode(bodyStr);
     const actualBodySize = buf.length;
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(buf, {
-        status: 200,
-        headers: { 'content-type': 'application/json', 'content-length': String(actualBodySize) },
-      }),
-    );
+    const transport = new FakeSecureHttpTransport(() => ({
+      status: 200,
+      body: bodyStr,
+      headers: { 'content-type': 'application/json', 'content-length': String(actualBodySize) },
+    }));
 
-    const result = await fetchWithMeta('https://example.com/10m-regression.json');
+    const result = await fetchWithMeta('https://fixture.invalid/10m-regression.json', 15_000, { transport });
     // No size-related error for a 10.8 MiB response under the 50 MiB limit
     expect(result.errorCode).toBeUndefined();
     expect(result.body.length).toBeGreaterThan(0);

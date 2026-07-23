@@ -1,0 +1,1 @@
+# Job Recovery`n`nOn startup, pending/running jobs are marked interrupted with their original job IDs. Completed jobs remain queryable. Resume only through the supported API after inspecting the saved snapshot.

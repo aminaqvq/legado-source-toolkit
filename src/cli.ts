@@ -32,7 +32,7 @@ program
   .option('--no-online', '禁用在线校验')
   .option('--dedupe <level>', '去重级别: none | exact | url | conservative | host | aggressive | rule-fingerprint', 'conservative')
   .option('--group-mode <mode>', '分组写入模式: overwrite | append | preserve | category-first | report-only', 'category-first')
-  .option('--name-mode <mode>', '名称清洗模式: zh-only | loose', 'loose')
+  .option('--name-mode <mode>', '名称清洗模式: cautious | standard | pure（兼容旧值 zh-only | loose）', 'standard')
   .option('--concurrency <n>', '并发数', '16')
   .option('--timeout <ms>', '请求超时毫秒', '8000')
   .option('--retry <n>', '重试次数', '1')
@@ -52,6 +52,7 @@ program
   .option('--validate-mode <mode>', '批量深度校验模式: fast | standard | deep (默认不启用)', '')
   .option('--batch-concurrency <n>', '批量校验并发数', '8')
   .option('--filter-dead', '根据名称/分组关键词过滤死源', false)
+  .option('--append-quality-stars', '为确认保留的重复组成员添加质量星级', false)
   .option('--clean-legado', '快捷模式: --online --dedupe rule-fingerprint --filter-dead（一键清洗至 Legado 可导入状态）', false)
   .action(async (input: string, options: Record<string, string | boolean>) => {
     const cleanLegado = Boolean(options.cleanLegado);
@@ -75,9 +76,9 @@ program
       groupMode: (['overwrite', 'append', 'report-only', 'preserve', 'category-first'] as const).includes(groupMode as never)
         ? groupMode as never
         : 'category-first',
-      nameMode: (['zh-only', 'loose'] as const).includes(nameMode as never)
+      nameMode: (['cautious', 'standard', 'pure', 'zh-only', 'loose'] as const).includes(nameMode as never)
         ? nameMode as never
-        : 'loose',
+        : 'standard',
       concurrency: parseInt(String(options.concurrency), 10) || 16,
       timeout: parseInt(String(options.timeout), 10) || 8000,
       retry: parseInt(String(options.retry), 10) || 1,
@@ -105,6 +106,7 @@ program
         }
         return mode;
       })(),
+      appendQualityStars: Boolean(options.appendQualityStars),
       batchConcurrency: (() => {
         const raw = options.batchConcurrency;
         const n = parseInt(String(raw), 10);

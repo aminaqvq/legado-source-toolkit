@@ -1,0 +1,1 @@
+# Backup and Restore`n`nBack up workspace journals and artifact files together. Restore into an empty workspace, preserve relative paths, then start the app; repositories validate hashes on access and fail closed for missing or changed files.

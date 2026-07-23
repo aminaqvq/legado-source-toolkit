@@ -1,0 +1,1 @@
+# Security Boundaries`n`nOutbound HTTP uses per-hop DNS classification, pinned socket targets, TLS hostname verification and redirect credential stripping. Files remain workspace-bound and artifacts verify hashes before download.

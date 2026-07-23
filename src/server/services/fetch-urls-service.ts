@@ -13,6 +13,7 @@
  */
 
 import { fetchWithMeta, extractBookSources } from '../../core/fetch-remote.js';
+import type { SecureHttpTransport } from '../../core/secure-http-client.js';
 import { mergeBookSources } from '../../core/fusion.js';
 import type { BookSource } from '../../types/book-source.js';
 import type { FusionConflict, FusionStats } from '../../core/fusion.js';
@@ -81,7 +82,8 @@ export interface FetchUrlsResponse {
 export interface BatchFetchOptions {
   timeoutMs?: number;
   concurrency?: number;
-  allowPrivate?: boolean;
+  /** Deterministic transport seam for offline tests; production uses secureFetch. */
+  transport?: SecureHttpTransport;
 }
 
 // ── Input validation ──
@@ -214,7 +216,7 @@ export async function batchFetchUrlItems(
       const item = makeItem(url);
 
       try {
-        const meta = await fetchWithMeta(url, timeoutMs, { allowPrivate: options?.allowPrivate });
+        const meta = await fetchWithMeta(url, timeoutMs, { transport: options?.transport });
 
         item.redirected = meta.redirected;
         item.redirectCount = meta.redirectCount;

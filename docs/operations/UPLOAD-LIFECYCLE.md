@@ -1,0 +1,1 @@
+# Upload Lifecycle`n`nUploads expire by policy and use UUID disk names. Cleanup removes expired uploads but artifacts are independent. Interrupted streams and journal failures must leave no ready upload file.

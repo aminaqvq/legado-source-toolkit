@@ -14,6 +14,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { FakeSecureHttpTransport } from './helpers/fake-secure-http-transport.js';
 
 // ── Fixtures ──
 
@@ -497,38 +498,23 @@ const SHORT_CONTENT_SOURCE: import('../src/types/book-source.js').BookSource = {
   ruleContent: { content: '#content' },
 };
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  // Ensure fetch is restored
-  if ((globalThis as any).__origFetch) {
-    globalThis.fetch = (globalThis as any).__origFetch;
-    delete (globalThis as any).__origFetch;
-  }
-});
-
-function installFetch(routes: Record<string, Response>): { calls: Array<{ url: string; method: string }>; restore: () => void } {
-  const calls: Array<{ url: string; method: string }> = [];
-  const orig = globalThis.fetch;
-  (globalThis as any).__origFetch = orig;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
-    const method = init?.method ?? 'GET';
-    calls.push({ url: urlStr, method });
-    for (const [key, resp] of Object.entries(routes)) {
-      if (urlStr.includes(key)) return resp;
+function installFetch(routes: Record<string, Response>) {
+  const transport = new FakeSecureHttpTransport((url, options) => {
+    for (const [key, response] of Object.entries(routes)) {
+      if (url.includes(key)) return response.clone().text().then(body => ({
+        status: response.status,
+        body,
+        headers: { 'content-type': response.headers.get('content-type') ?? 'text/html' },
+      }));
     }
-    return makeResponse('Not Found', 404);
-  }) as typeof globalThis.fetch;
-  const restore = () => {
-    globalThis.fetch = orig;
-    delete (globalThis as any).__origFetch;
-  };
-  return { calls, restore };
+    return { status: 404, body: 'Not Found', headers: { 'content-type': 'text/html' } };
+  });
+  return { transport, calls: transport.calls };
 }
 
 describe('verifyAllRules — orchestrator', () => {
   it('should run full search→bookInfo→toc→content chain', async () => {
-    const { calls, restore } = installFetch({
+    const { calls, transport } = installFetch({
       '/search': makeResponse(searchHtmlFixture),
       '/book/1': makeResponse(bookInfoHtmlFixture),
       '/read/1': makeResponse(tocHtmlFixture),
@@ -536,8 +522,7 @@ describe('verifyAllRules — orchestrator', () => {
     });
 
     const { verifyAllRules } = await import('../src/core/verify-rules.js');
-    const result = await verifyAllRules(CSS_SOURCE, { keyword: '斗破苍穹', timeout: 5000 });
-    restore();
+    const result = await verifyAllRules(CSS_SOURCE, { keyword: '斗破苍穹', timeout: 5000, transport });
 
     // 4 fetch calls, correct order
     expect(calls.length).toBe(4);
@@ -578,7 +563,7 @@ describe('verifyAllRules — orchestrator', () => {
   });
 
   it('should stop after search when book_url_missing', async () => {
-    const { calls, restore } = installFetch({
+    const { calls, transport } = installFetch({
       '/search': makeResponse(`<div class="book"><span class="name">NoLink</span></div>`),
     });
 
@@ -590,8 +575,7 @@ describe('verifyAllRules — orchestrator', () => {
     };
 
     const { verifyAllRules } = await import('../src/core/verify-rules.js');
-    const result = await verifyAllRules(NO_URL_SOURCE, { keyword: 'test', timeout: 5000 });
-    restore();
+    const result = await verifyAllRules(NO_URL_SOURCE, { keyword: 'test', timeout: 5000, transport });
 
     // Only 1 fetch, 1 stage
     expect(calls.length).toBe(1);
@@ -601,7 +585,7 @@ describe('verifyAllRules — orchestrator', () => {
   });
 
   it('should stop after toc when chapter_url_missing', async () => {
-    const { calls, restore } = installFetch({
+    const { calls, transport } = installFetch({
       '/search': makeResponse(searchHtmlFixture),
       '/book/1': makeResponse(bookInfoHtmlFixture),
       '/read/1': makeResponse(`<div class="chapter-list"><div class="chapter">第一章 开始但没有链接这是很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长的文本</div></div>`),
@@ -617,8 +601,7 @@ describe('verifyAllRules — orchestrator', () => {
     };
 
     const { verifyAllRules } = await import('../src/core/verify-rules.js');
-    const result = await verifyAllRules(NO_CHAPTER_URL_SOURCE, { keyword: 'test', timeout: 5000 });
-    restore();
+    const result = await verifyAllRules(NO_CHAPTER_URL_SOURCE, { keyword: 'test', timeout: 5000, transport });
 
     // 3 fetches: search + bookInfo + toc — no content
     expect(calls.length).toBe(3);
@@ -633,7 +616,7 @@ describe('verifyAllRules — orchestrator', () => {
   });
 
   it('should report content_too_short for short content', async () => {
-    const { restore } = installFetch({
+    const { transport } = installFetch({
       '/chapter/1': makeResponse(`<div id="content">短</div><span>这是用来凑够五十个字符的填充文本填充文本填充文本填充文本填充文本填充文本填充文本填充文本</span>`),
     });
 
@@ -644,8 +627,7 @@ describe('verifyAllRules — orchestrator', () => {
       bookSourceUrl: 'https://example.com',
       ruleContent: { content: '#content' },
     };
-    const result = await verifyRuleContent(CSS_SRC_WITH_CONTENT, 'https://example.com/chapter/1');
-    restore();
+    const result = await verifyRuleContent(CSS_SRC_WITH_CONTENT, 'https://example.com/chapter/1', { transport });
 
     expect(result.errors).toContain('content_too_short');
     expect(result.status).not.toBe('RULE_VERIFIED');
@@ -655,13 +637,12 @@ describe('verifyAllRules — orchestrator', () => {
   });
 
   it('should support JSON search in verifyRuleSearch', async () => {
-    const { restore } = installFetch({
+    const { transport } = installFetch({
       '/api/search': makeResponse(jsonSearchFixture, 200, 'application/json'),
     });
 
     const { verifyRuleSearch } = await import('../src/core/verify-rules.js');
-    const result = await verifyRuleSearch(JSON_SOURCE, { keyword: '斗破苍穹', timeout: 5000 });
-    restore();
+    const result = await verifyRuleSearch(JSON_SOURCE, { keyword: '斗破苍穹', timeout: 5000, transport });
 
     expect(result.status).toBe('RULE_VERIFIED');
     const items = (result.extracted as any)?.items;

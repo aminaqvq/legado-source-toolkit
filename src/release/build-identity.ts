@@ -7,9 +7,9 @@
 
 import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { VERSION } from '../constants/version.js';
 
 // ── Schema ──
@@ -29,6 +29,9 @@ export interface BuildIdentity {
   files: {
     packageJsonSha256: string;
     lockfileSha256: string;
+    sourceTreeSha256: string;
+    untrackedFileCount: number;
+    untrackedFiles: Array<{ path: string; sha256: string }>;
   };
   environment: {
     nodeVersion: string;
@@ -64,6 +67,24 @@ function getPnpmVersion(): string {
   }
 }
 
+function collectUntrackedFiles(root: string): Array<{ path: string; sha256: string }> {
+  try {
+    const output = execSync('git ls-files --others --exclude-standard -z', { cwd: root, encoding: 'utf-8', maxBuffer: 100 * 1024 * 1024 });
+    return output.split('\0').filter(Boolean).sort().flatMap(rel => {
+      const fullPath = resolve(root, rel);
+      if (relative(root, fullPath).startsWith('..') || !statSync(fullPath).isFile()) return [];
+      return [{ path: rel.replace(/\\/g, '/'), sha256: sha256Of(fullPath) }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function computeSourceTreeSha256(commit: string, treeHash: string, dirtyDiffHash: string | undefined, untrackedFiles: Array<{ path: string; sha256: string }>): string {
+  const source = [commit, treeHash, dirtyDiffHash ?? '', ...untrackedFiles.map(file => `${file.path}\0${file.sha256}`)].join('\n');
+  return createHash('sha256').update(source).digest('hex');
+}
+
 // ── Builder ──
 
 export interface BuildIdentityOptions {
@@ -95,7 +116,7 @@ export async function buildBuildIdentity(
     const status = execSync('git status --porcelain', { cwd: root, encoding: 'utf-8' });
     dirty = status.trim().length > 0;
     if (dirty) {
-      const diff = execSync('git diff', { cwd: root, encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 });
+      const diff = execSync('git diff --binary HEAD', { cwd: root, encoding: 'utf-8', maxBuffer: 100 * 1024 * 1024 });
       dirtyDiffHash = diff ? createHash('sha256').update(diff).digest('hex') : '';
     }
   } catch {
@@ -122,6 +143,9 @@ export async function buildBuildIdentity(
     lockfileSha256 = 'unreadable';
   }
 
+  const untrackedFiles = collectUntrackedFiles(root);
+  const sourceTreeSha256 = computeSourceTreeSha256(commit, treeHash, dirtyDiffHash, untrackedFiles);
+
   // Build ID: git-commit + timestamp entropy
   const now = new Date();
   const entropy = now.getTime().toString(16);
@@ -137,7 +161,7 @@ export async function buildBuildIdentity(
     projectVersion: VERSION,
     buildId,
     git: { commit, treeHash, branch, dirty, dirtyDiffHash },
-    files: { packageJsonSha256, lockfileSha256 },
+    files: { packageJsonSha256, lockfileSha256, sourceTreeSha256, untrackedFileCount: untrackedFiles.length, untrackedFiles },
     environment: {
       nodeVersion: process.version,
       pnpmVersion: getPnpmVersion(),
@@ -146,8 +170,10 @@ export async function buildBuildIdentity(
       arch: arch(),
     },
     timing: { startedAt, finishedAt },
-    nonRelease: dirty && !options.allowDirty ? true : undefined,
+    // A dirty build is never a formal release, including development builds that are allowed to run.
   };
+
+  if (dirty) identity.nonRelease = true;
 
   if (options.ciRunId || options.ciWorkflow) {
     identity.ci = {};
@@ -182,6 +208,8 @@ export function validateBuildIdentity(id: unknown): string[] {
     const f = o.files as Record<string, unknown>;
     if (!f.packageJsonSha256) errors.push('files.packageJsonSha256 is required');
     if (!f.lockfileSha256) errors.push('files.lockfileSha256 is required');
+    if (!f.sourceTreeSha256) errors.push('files.sourceTreeSha256 is required');
+    if (!Array.isArray(f.untrackedFiles)) errors.push('files.untrackedFiles is required');
   }
   if (!o.timing || typeof o.timing !== 'object') errors.push('timing object is required');
   return errors;

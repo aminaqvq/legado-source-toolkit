@@ -9,6 +9,10 @@ const PHASES = [
   { id: 'online', label: '在线验证' },
   { id: 'score', label: '评分' },
   { id: 'dedupe', label: '去重' },
+  { id: 'snapshot', label: '保存校验快照' },
+  { id: 'export', label: '首次离线导出' },
+  { id: 'report', label: '生成报告' },
+  { id: 'commit', label: '提交输出结果' },
   { id: 'output', label: '输出写入' },
   { id: 'consistency', label: '一致性验收' },
 ];
@@ -26,6 +30,10 @@ const PHASE_NAME_MAP: Record<string, string> = {
   '在线验证': 'online',
   '评分': 'score',
   '去重': 'dedupe',
+  '保存校验快照': 'snapshot',
+  '首次离线导出': 'export',
+  '生成报告': 'report',
+  '提交输出结果': 'commit',
   '输出写入': 'output',
   '一致性验收': 'consistency',
 };
@@ -48,11 +56,13 @@ interface Props {
   currentPhase?: string;
   completedPhases?: string[];
   totalProgress?: number;
+  completedSources?: number;
+  totalSources?: number | null;
   connProgress?: ProgressBlock | null;
   searchProgress?: ProgressBlock | null;
 }
 
-export default function ProgressLog({ logs, status, currentPhase, completedPhases, totalProgress, connProgress, searchProgress }: Props) {
+export default function ProgressLog({ logs, status, currentPhase, completedPhases, totalProgress, completedSources, totalSources, connProgress, searchProgress }: Props) {
   const ref = useRef<HTMLPreElement>(null);
   useEffect(() => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight; }, [logs]);
 
@@ -65,19 +75,16 @@ export default function ProgressLog({ logs, status, currentPhase, completedPhase
   return (
     <div className="progress-log">
       {/* ── Overall status bar ── */}
-      <div className="log-status">
+      <div className="log-status" role="status" aria-live="polite">
         <span className={`log-dot ${status}`}></span>
-        {status === 'running' ? '处理中...' : status === 'success' ? '✅ 完成' : status === 'failed' ? '❌ 失败' : status}
-        {typeof totalProgress === 'number' && totalProgress > 0 && (
-          <span style={{ marginLeft: 12, fontSize: '0.85rem' }}>
-            总体 {totalProgress}%
-          </span>
-        )}
+        {status === 'running' ? '处理中...' : status === 'completed' ? '✅ 处理完成' : status === 'failed' ? '❌ 处理失败' : status === 'cancelled' ? '⚪ 任务已取消' : status}
+        {typeof totalSources === 'number' && <span style={{ marginLeft: 12, fontSize: '0.85rem' }}>已处理 {completedSources ?? 0} / {totalSources}</span>}
+        {typeof totalProgress === 'number' && <span style={{ marginLeft: 12, fontSize: '0.85rem' }}>总体 {totalProgress}%</span>}
       </div>
 
       {/* ── Segmented progress bar ── */}
       {typeof totalProgress === 'number' && totalProgress > 0 && (
-        <div className="segmented-bar" style={{ marginTop: 8 }}>
+        <div className="segmented-bar" style={{ marginTop: 8 }} role="progressbar" aria-label="总体处理进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={totalProgress} aria-valuetext={`总体进度 ${totalProgress}%`}>
           {PHASES.map((p) => {
             const segWidth = 100 / PHASES.length;
             let segClass = 'seg-pending';
@@ -115,7 +122,7 @@ export default function ProgressLog({ logs, status, currentPhase, completedPhase
           let s: string = 'pending';
           if (normCompleted.includes(p.id)) s = 'success';
           else if (p.id === normCurrent) { s = 'running'; }
-          if (status === 'success') s = 'success';
+          if (status === 'completed') s = 'success';
           if (status === 'failed' && p.id === normCurrent && !normCompleted.includes(p.id)) s = 'failed';
           return (
             <div key={p.id} className={`tl-step ${s}`}>

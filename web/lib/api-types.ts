@@ -19,9 +19,32 @@ export interface InspectData {
   emojiCount: number;
 }
 
+export type CanonicalJobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type CanonicalJobStage = 'queued' | 'reading-input' | 'parsing' | 'analyzing' | 'validating' | 'transforming' | 'deduplicating' | 'saving-snapshot' | 'writing-report' | 'exporting' | 'committing-output' | 'completed' | 'failed' | 'cancelled';
+
+export interface JobProgressSnapshot {
+  jobId: string;
+  jobType: string;
+  revision: number;
+  status: CanonicalJobStatus;
+  stage: CanonicalJobStage;
+  overallPercent: number;
+  stagePercent: number | null;
+  completedSources: number;
+  totalSources: number | null;
+  stageCompleted: number | null;
+  stageTotal: number | null;
+  message: string;
+  artifacts: { snapshotAvailable: boolean; reportAvailable: boolean; exportAvailable: boolean; outputCommitted: boolean };
+  startedAt?: string;
+  updatedAt: string;
+  finishedAt?: string;
+  failure?: { code: string; message: string; stage: CanonicalJobStage; retryable: boolean };
+}
+
 export interface JobStatus {
   id: string;
-  status: 'pending' | 'running' | 'success' | 'failed';
+  status: CanonicalJobStatus;
   progress?: string;
   createdAt: string;
   completedAt?: string;
@@ -36,15 +59,40 @@ export interface JobStatus {
   phaseProgress?: number;
   connProgress?: { done: number; total: number; percent: number };
   searchProgress?: { done: number; total: number; percent: number };
+  batchProgress?: { done: number; total: number; percent: number };
+  snapshotAvailable?: boolean;
+  reportAvailable?: boolean;
+  exportAvailable?: boolean;
+  outputCommitted?: boolean;
+  progressSnapshot?: JobProgressSnapshot;
   resultDir?: string;
   displayResultDir?: string;
   inputPath?: string;
 }
 
+export interface SimpleProcessRequest {
+  inputPath: string;
+  simpleOptions: {
+    schemaVersion: 1;
+    outputScope: 'verified-only' | 'recommended' | 'maximum';
+    dedupeMode: 'keep-all' | 'same-url-best' | 'comprehensive-best';
+    nameMode: 'cautious' | 'standard' | 'pure';
+    groupingMode: 'preserve' | 'auto';
+    resultName: string;
+    advanced: {
+      validationMode: 'reuse-snapshot' | 'revalidate';
+      concurrency: 'auto' | 'stable' | 'fast';
+      appendQualityStars: boolean;
+    };
+  };
+}
+
+/** Legacy API shape remains accepted for CLI and historical clients. */
 export interface ProcessFormOptions {
   inputPath: string;
   inputPaths?: string[];
   outDir: string;
+  outputScope?: 'verified-only' | 'recommended' | 'maximum';
   online: boolean;
   dedupeLevel: string;
   groupMode: string;
@@ -63,6 +111,7 @@ export interface ProcessFormOptions {
   includeUnavailable: boolean;
   writeNormalizedUrl: boolean;
   strict: boolean;
+  appendQualityStars: boolean;
 }
 
 export interface ZoneStats {
@@ -76,6 +125,7 @@ export interface ProcessSummary {
   generatedAt: string;
   input: ZoneStats & { averageRespondTime: number };
   output: ZoneStats & { averageRespondTime: number; measuredAverageRespondTime: number | null };
+  validationRetention?: { outputScope: 'verified-only' | 'recommended' | 'maximum'; snapshotId: string; snapshotCreatedAt: string; verified: number; complexUnverified: number; unknown: number; hardInvalid: number; exportCount: number; scopeExcludedCount: number };
   removed: { duplicateCount: number; unavailableCount: number; riskyCount: number };
   validation: { okCount: number; warnCount: number; invalidCount: number };
   batchValidation?: BatchValidationSummary;
@@ -133,6 +183,7 @@ export interface DiffItem {
 export interface DuplicateGroup {
   groupId: number;
   groupKey: string;
+  groupFingerprint?: string;
   keptIndex: number;
   removedIndices: number[];
   reason: string;
@@ -184,8 +235,18 @@ export interface CleanNameStep {
 export interface SourceAnalysisItem {
   index: number;
   originalName: string;
+  sourceFingerprint?: string;
+  baseCleanName?: string;
+  displayName?: string;
   cleanedName: string;
   cleanNameSteps: CleanNameStep[];
+  nameCleaning?: {
+    selectedMode?: 'original' | 'cautious' | 'standard' | 'pure' | 'manual';
+    needsReview?: boolean;
+    warnings?: string[];
+    candidates?: Array<{ mode: string; value: string }>;
+    events?: Array<{ id: string; ruleId: string; matchedText: string; before: string; after: string; reason: string; codePoints?: Array<{ character: string; codePoint: string }> }>;
+  };
   originalGroup: string;
   finalGroup: string;
   inferredGroup: string;
@@ -202,6 +263,7 @@ export interface SourceAnalysisItem {
   searchStatus: string;
   searchDetail: string;
   availability: string;
+  preFilterKept?: boolean;
   kept: boolean;
   removedReason: string | null;
   score: number;

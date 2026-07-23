@@ -5,18 +5,8 @@
  * Each URL is fetched independently and failures are isolated.
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
-
-afterEach(() => { vi.restoreAllMocks(); });
-
-// Mock SSRF check to always pass — test domains aren't reachable in CI
-vi.mock('../src/core/validate-online.js', async (importOriginal) => {
-  const mod = await importOriginal();
-  return {
-    ...mod,
-    isSafeURL: async () => ({ safe: true, error: null }),
-  };
-});
+import { describe, it, expect } from 'vitest';
+import { FakeSecureHttpTransport } from './helpers/fake-secure-http-transport.js';
 
 // ── Helper: valid book source JSON ──
 
@@ -113,10 +103,10 @@ describe('fetch-urls-service', () => {
     it('should return items for each URL, all failed', async () => {
       const { batchFetchUrlItems } = await import('../src/server/services/fetch-urls-service.js');
 
-      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('ECONNRESET'));
+      const transport = new FakeSecureHttpTransport(() => ({ error: 'Fetch failed: ECONNRESET', errorCode: 'CONNECT_ERROR' }));
 
       const urls = ['https://a.com/1.json', 'https://b.com/2.json', 'https://c.com/3.json'];
-      const { items } = await batchFetchUrlItems(urls, { timeoutMs: 5000, concurrency: 2 });
+      const { items } = await batchFetchUrlItems(urls, { timeoutMs: 5000, concurrency: 2, transport });
 
       expect(items).toHaveLength(3);
       for (const item of items) {
@@ -129,17 +119,13 @@ describe('fetch-urls-service', () => {
     it('should not stop on first failure — all 5 URLs attempted', async () => {
       const { batchFetchUrlItems } = await import('../src/server/services/fetch-urls-service.js');
 
-      let callCount = 0;
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-        callCount++;
-        throw new Error(`ECONNRESET ${callCount}`);
-      });
+      const transport = new FakeSecureHttpTransport((url) => ({ error: `Fetch failed: ECONNRESET ${url}`, errorCode: 'CONNECT_ERROR' }));
 
       const urls = Array.from({ length: 5 }, (_, i) => `https://${i}.com/data.json`);
-      const { items } = await batchFetchUrlItems(urls);
+      const { items } = await batchFetchUrlItems(urls, { transport });
 
       expect(items).toHaveLength(5);
-      expect(callCount).toBe(5);
+      expect(transport.calls).toHaveLength(5);
       for (const item of items) {
         expect(item.success).toBe(false);
       }
@@ -148,20 +134,12 @@ describe('fetch-urls-service', () => {
     it('should mix success and failure — 1 OK + 1 fail', async () => {
       const { batchFetchUrlItems } = await import('../src/server/services/fetch-urls-service.js');
 
-      let callCount = 0;
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-        callCount++;
-        if (callCount === 1) {
-          return new Response(sourceJson('SourceA'), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          });
-        }
-        throw new Error('ECONNRESET');
-      });
+      const transport = new FakeSecureHttpTransport((url) => url.includes('sources.json')
+        ? { body: sourceJson('SourceA') }
+        : { error: 'Fetch failed: ECONNRESET', errorCode: 'CONNECT_ERROR' });
 
       const urls = ['https://cdn.example.com/sources.json', 'https://yckceo.com/bad.json'];
-      const { items, rawSources } = await batchFetchUrlItems(urls);
+      const { items, rawSources } = await batchFetchUrlItems(urls, { transport });
 
       expect(items).toHaveLength(2);
       expect(items[0].success).toBe(true);
@@ -181,20 +159,12 @@ describe('fetch-urls-service', () => {
     it('should merge sources from successful URLs only', async () => {
       const { batchFetchUrlItems, mergeFromItems, composeFetchUrlsResponse } = await import('../src/server/services/fetch-urls-service.js');
 
-      let callCount = 0;
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-        callCount++;
-        if (callCount === 1) {
-          return new Response(sourceJson('SourceA', 'SourceB'), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          });
-        }
-        throw new Error('ECONNRESET');
-      });
+      const transport = new FakeSecureHttpTransport((url) => url.includes('ok.json')
+        ? { body: sourceJson('SourceA', 'SourceB') }
+        : { error: 'Fetch failed: ECONNRESET', errorCode: 'CONNECT_ERROR' });
 
       const urls = ['https://cdn.example.com/ok.json', 'https://yckceo.com/bad.json'];
-      const { items, rawSources } = await batchFetchUrlItems(urls);
+      const { items, rawSources } = await batchFetchUrlItems(urls, { transport });
       const fusionResult = await mergeFromItems(rawSources);
       const response = composeFetchUrlsResponse(urls, items, fusionResult);
 
@@ -214,10 +184,10 @@ describe('fetch-urls-service', () => {
     it('should handle all failures — summary reflects 0 success', async () => {
       const { batchFetchUrlItems, mergeFromItems, composeFetchUrlsResponse } = await import('../src/server/services/fetch-urls-service.js');
 
-      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network error'));
+      const transport = new FakeSecureHttpTransport(() => ({ error: 'Fetch failed: Network error', errorCode: 'CONNECT_ERROR' }));
 
       const urls = ['https://a.com/1.json', 'https://b.com/2.json', 'https://c.com/3.json'];
-      const { items, rawSources } = await batchFetchUrlItems(urls);
+      const { items, rawSources } = await batchFetchUrlItems(urls, { transport });
       const fusionResult = await mergeFromItems(rawSources);
       const response = composeFetchUrlsResponse(urls, items, fusionResult);
 

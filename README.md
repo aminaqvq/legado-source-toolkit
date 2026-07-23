@@ -427,3 +427,8 @@ pnpm dev process samples/sample.json --clean-legado
 **网络安全**：所有出站请求（连通性检查、搜索验证、远程书源获取）均通过统一的 SSRF 安全客户端，
 进行 DNS 解析 + IP 分类 + 连接绑定，防止 SSRF、DNS Rebinding 和 IPv6 绕过。
 详情见 [docs/remediation/F-003.md](docs/remediation/F-003.md)。
+
+
+## P1 release verification
+
+Current development-only P1 evidence is recorded in eports/p1-final/ and docs/remediation/P1-FINAL-REPORT.md. It is not a formal release: Windows full smoke, a product icon, a clean commit, and the dependency-audit remediation remain required.

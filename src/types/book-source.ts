@@ -90,7 +90,8 @@ export interface JsAssessment {
   scanWarnings: string[];
 }
 export type ClassificationConfidence = 'high' | 'medium' | 'low' | 'conflict';
-export type NameMode = 'zh-only' | 'loose';
+// `zh-only` and `loose` are retained for CLI/API backward compatibility.
+export type NameMode = 'cautious' | 'standard' | 'pure' | 'zh-only' | 'loose';
 export type DedupeLevel = 'none' | 'exact' | 'url' | 'conservative' | 'host' | 'aggressive' | 'rule-fingerprint';
 export type GroupMode = 'overwrite' | 'append' | 'report-only' | 'preserve' | 'category-first';
 export type OutputFormat = 'pretty' | 'minified';

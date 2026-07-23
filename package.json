@@ -29,6 +29,16 @@
     "web:dev": "vite --host 127.0.0.1 --port 5173",
     "web:build": "vite build",
     "web:preview": "vite preview --host 127.0.0.1 --port 5173",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "desktop:typecheck": "tsc -p tsconfig.desktop.json --noEmit",
+    "desktop:build": "pnpm build && pnpm web:build && tsc -p tsconfig.desktop.json",
+    "desktop:dev": "node scripts/run-desktop-dev.mjs",
+    "desktop:package": "pnpm desktop:build && electron-builder --dir --win --x64",
+    "desktop:dist:installer": "pnpm desktop:build && electron-builder --win nsis --x64",
+    "desktop:dist:portable": "pnpm desktop:build && electron-builder --win portable --x64",
+    "desktop:dist:win": "pnpm desktop:build && electron-builder --win nsis portable --x64 && node scripts/generate-build-report.mjs desktop:dist:win",
+    "test:desktop": "vitest run tests/desktop-paths.test.ts tests/desktop-security.test.ts tests/desktop-runtime.test.ts tests/desktop-preload.test.ts tests/server-app.test.ts",
+    "desktop:report": "node scripts/generate-build-report.mjs",
     "verify": "pnpm typecheck && pnpm web:typecheck && pnpm lint && pnpm build && pnpm web:build && pnpm test",
     "release": "tsx src/cli.ts release",
     "release:allow-dirty": "tsx src/cli.ts release --allow-dirty",
@@ -59,6 +69,8 @@
     "@typescript-eslint/eslint-plugin": "^8.60.1",
     "@typescript-eslint/parser": "^8.60.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "electron": "43.1.1",
+    "electron-builder": "26.15.3",
     "eslint": "^9.14.0",
     "prettier": "^3.4.1",
     "react": "^18.3.1",
@@ -75,10 +87,24 @@
   "packageManager": "pnpm@9.15.0",
   "pnpm": {
     "overrides": {
-      "undici": "7.28.0"
+      "undici": "7.28.0",
+      "brace-expansion": "5.0.7"
     }
   },
   "license": "MIT",
+  "main": "dist-desktop/desktop/main.js",
+  "build": {
+    "appId": "com.legado.source.toolkit",
+    "productName": "Legado Source Toolkit",
+    "directories": { "output": "release" },
+    "asar": true,
+    "asarUnpack": ["dist-web/**"],
+    "files": ["dist/**", "dist-web/**", "dist-desktop/**", "package.json", "LICENSE"],
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "artifactName": "Legado-Source-Toolkit-Setup-${version}-${arch}.${ext}" },
+    "portable": { "requestExecutionLevel": "user", "artifactName": "Legado-Source-Toolkit-Portable-${version}-${arch}.${ext}" },
+    "publish": null
+  },
   "files": [
     "dist/",
     "dist-web/",

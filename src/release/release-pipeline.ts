@@ -58,7 +58,6 @@ export async function runReleasePipeline(
   const auditDir = resolve(root, options.auditDir ?? 'audit-evidence');
   const startedAt = new Date().toISOString();
 
-  mkdirSync(auditDir, { recursive: true });
   const errors: string[] = [];
 
   // ── Step 0: Build identity (frozen before anything runs) ──
@@ -70,6 +69,8 @@ export async function runReleasePipeline(
     ciWorkflow: options.ciWorkflow,
     ciActor: options.ciActor,
   });
+
+  mkdirSync(auditDir, { recursive: true });
 
   // Release mode: dirty = fail
   if (buildIdentity.git.dirty && !options.allowDirty) {

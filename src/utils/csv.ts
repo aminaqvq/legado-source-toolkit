@@ -10,7 +10,7 @@ function escapeCsv(value: string | number | null | undefined): string {
 }
 
 const SOURCE_CSV_HEADER = [
-  'index', 'originalName', 'cleanedName', 'originalGroup', 'inferredGroup',
+  'index', 'originalName', 'baseCleanName', 'cleanedName', 'appliedRuleIds', 'originalGroup', 'inferredGroup',
   'bookSourceType', 'bookSourceUrl', 'normalizedHost', 'availability',
   'validationReason', 'score', 'kept', 'removedReason',
   'validationMode', 'finalStatus', 'firstFailureStage', 'failureReasons', 'warnings', 'durationMs',
@@ -21,7 +21,9 @@ export function generateSourcesCsv(analyses: SourceAnalysis[]): string {
     [
       a.index,
       escapeCsv(a.originalName),
+      escapeCsv(a.baseCleanName),
       escapeCsv(a.cleanedName),
+      escapeCsv(a.nameCleaning?.events.map(event => event.ruleId).join('; ')),
       escapeCsv(a.originalGroup),
       escapeCsv(a.inferredGroup),
       a.originalType,

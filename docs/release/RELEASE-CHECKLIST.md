@@ -1,0 +1,1 @@
+# Release Checklist`n`nRequire a clean committed source, frozen install, full tests, packaging, real NSIS/Portable smoke, icon, package-content review, SBOM/license/audit clearance, provenance and checksums. Current P1 run does not meet these conditions.

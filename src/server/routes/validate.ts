@@ -27,7 +27,7 @@ export function registerValidateRoutes(app: FastifyInstance): void {
     }
 
     try {
-      const safePath = resolveSafeInputPath(body.inputPath, process.cwd());
+      const safePath = resolveSafeInputPath(body.inputPath, app.workspaceRoot);
       const { sources, analyses } = isRemoteUrl(safePath)
         ? await readBookSourcesFromUrl(safePath)
         : readBookSources(safePath);

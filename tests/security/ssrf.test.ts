@@ -13,6 +13,8 @@ import {
   parseSecureUrl,
   resolveAndClassify,
   secureFetch,
+  stripSensitiveHeadersForCrossOriginRedirect,
+  hasReachedRedirectLimit,
   type DnsResolver,
 } from '../../src/core/secure-http-client.js';
 
@@ -60,6 +62,11 @@ describe('IPv4 private rejection', () => {
   it('1d: should allow public IPv4 like 8.8.8.8', () => {
     expect(classifyIP('8.8.8.8')).toBe('public');
     expect(isIpSafe('8.8.8.8', false)).toBe(true);
+  });
+
+  it('1e: should allow the proxy/TUN compatibility range 198.18.0.0/15', () => {
+    expect(isIpSafe('198.18.0.1', false)).toBe(true);
+    expect(isIpSafe('198.19.255.254', false)).toBe(true);
   });
 });
 
@@ -177,6 +184,12 @@ describe('DNS classification integration', () => {
     const result = await resolveAndClassify('private.example', false, resolver);
     expect(result.ok).toBe(false);
   });
+
+  it('6c: should allow the proxy/TUN compatibility range via resolver', async () => {
+    const resolver = makeResolver({ 'proxy-mapped.example': ['198.18.0.58'] });
+    const result = await resolveAndClassify('proxy-mapped.example', false, resolver);
+    expect(result.ok).toBe(true);
+  });
 });
 
 // ── 7: Public URL redirect to localhost must fail ──
@@ -229,68 +242,38 @@ describe('Protocol policy', () => {
 // ── 9: Cross-origin redirect sensitive header stripping ──
 
 describe('Redirect header safety', () => {
-  it('9: cross-origin redirects should strip sensitive headers', async () => {
-    // This is tested indirectly via secureFetch's redirect handling
-    // The stripSensitiveHeaders function is internal; we test the observable
-    // behavior through the fetch pipeline.
-    // For a direct test, use the secureFetch with allowPrivate and a resolver
-    // that maps two different hostnames.
-    const resolver = makeResolver({
-      'example.com': ['1.2.3.4'],
-      'other.com': ['5.6.7.8'],
-    });
-
-    // Since both are public IPs and we don't have actual servers,
-    // this tests that the pipeline doesn't crash with cross-origin redirects
-    const result = await secureFetch('http://example.com/path', {
-      timeout: 100,
-      connectTimeout: 100,
-      dnsResolver: resolver,
-      headers: { authorization: 'Bearer test', 'user-agent': 'test' },
-      maxRedirects: 0,
-    });
-    // We expect a connection error (no server), not a crash or hang
-    expect(result.error).toBeTruthy();
-    expect(result.status).toBe(0);
+  it('9: cross-origin redirects strip authorization, cookie, and proxy authorization', () => {
+    expect(stripSensitiveHeadersForCrossOriginRedirect({
+      authorization: 'Bearer test',
+      cookie: 'sid=secret',
+      'proxy-authorization': 'Basic test',
+      'user-agent': 'test',
+    })).toEqual({ 'user-agent': 'test' });
   });
 });
 
 // ── 10: Redirect loop detection ──
 
 describe('Redirect loop detection', () => {
-  it('10: should stop after maxRedirects', async () => {
-    // With maxRedirects=0, any redirect should not be followed
-    // The redirect handling is in secureFetch's internal pipeline.
-    // With maxRedirects=0 and a server that returns 302, it should
-    // return the 302 as the final response, not follow it.
-    const resolver = makeResolver({ 'example.com': ['1.2.3.4'] });
-
-    // No server to redirect, but the maxRedirects option is accepted
-    const result = await secureFetch('http://example.com/', {
-      timeout: 100,
-      connectTimeout: 100,
-      dnsResolver: resolver,
-      maxRedirects: 0,
-    });
-    expect(result.error).toBeTruthy();
+  it('10: blocks a redirect when the configured limit is reached', () => {
+    expect(hasReachedRedirectLimit(0, 0)).toBe(true);
+    expect(hasReachedRedirectLimit(4, 5)).toBe(false);
+    expect(hasReachedRedirectLimit(5, 5)).toBe(true);
   });
 });
 
 // ── 11: Timeout handling ──
 
 describe('Timeout handling', () => {
-  it('11: should timeout on unreachable host', async () => {
-    const resolver = makeResolver({ 'unreachable.example': ['198.51.100.1'] });
+  it('11: validates timeout parameters without contacting a public address', async () => {
     const result = await secureFetch('http://unreachable.example/', {
-      timeout: 200,
-      connectTimeout: 200,
-      idleTimeout: 200,
-      dnsResolver: resolver,
+      timeout: 0,
+      connectTimeout: 0,
+      dnsResolver: makeResolver({ 'unreachable.example': ['8.8.8.8'] }),
     });
-    // Should error with timeout or connection refused
-    expect(result.error).toBeTruthy();
+    expect(result.errorCode).toBe('RESPONSE_TIMEOUT');
     expect(result.status).toBe(0);
-  }, 5000);
+  });
 });
 
 // ── 12: AbortSignal propagation ──

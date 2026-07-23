@@ -70,18 +70,18 @@ if not exist "node_modules\" (
 )
 
 echo.
-echo [INFO] Starting backend API...
+echo [INFO] Starting backend API in hidden mode...
 echo [INFO] Backend:    http://127.0.0.1:5178
 echo [INFO] API Health: http://127.0.0.1:5178/api/health
 echo.
 
-start "LS-Toolkit Backend API" cmd /k "cd /d "%~dp0" && pnpm.cmd gui"
+powershell -NoProfile -WindowStyle Hidden -Command "Start-Process 'pnpm.cmd' -ArgumentList 'gui' -WorkingDirectory '%~dp0' -WindowStyle Hidden"
 
-echo [INFO] Starting Web UI...
+echo [INFO] Starting Web UI in hidden mode...
 echo [INFO] Web UI:     http://127.0.0.1:5173
 echo.
 
-start "LS-Toolkit Web UI" cmd /k "cd /d "%~dp0" && pnpm.cmd web:dev"
+powershell -NoProfile -WindowStyle Hidden -Command "Start-Process 'pnpm.cmd' -ArgumentList 'web:dev' -WorkingDirectory '%~dp0' -WindowStyle Hidden"
 
 echo [INFO] Opening browser...
 timeout /t 5 /nobreak >nul
@@ -96,10 +96,6 @@ echo Web UI:     http://127.0.0.1:5173
 echo Backend:    http://127.0.0.1:5178
 echo API Health: http://127.0.0.1:5178/api/health
 echo.
-echo Two command windows were opened:
-echo - LS-Toolkit Backend API
-echo - LS-Toolkit Web UI
+echo The services are running in the background.
 echo.
-echo Close those windows to stop the services.
-echo.
-pause
+exit /b 0

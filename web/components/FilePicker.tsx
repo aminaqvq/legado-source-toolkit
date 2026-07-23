@@ -6,11 +6,13 @@ interface Props {
   value: string;
   onChange: (path: string) => void;
   disabled?: boolean;
+  /** The simple processing panel keeps the internal artifact path out of its UI. */
+  showPathInput?: boolean;
   onInspect?: (data: InspectData) => void;
   onUpload?: (res: UploadResult) => void;
 }
 
-export default function FilePicker({ value, onChange, disabled, onInspect, onUpload }: Props) {
+export default function FilePicker({ value, onChange, disabled, showPathInput = true, onInspect, onUpload }: Props) {
   const [uploading, setUploading] = useState(false);
   const [fileInfo, setFileInfo] = useState<{ name: string; size: number } | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -18,6 +20,10 @@ export default function FilePicker({ value, onChange, disabled, onInspect, onUpl
   const ref = useRef<HTMLInputElement>(null);
 
   const handleUpload = async (file: File) => {
+    if (file.size > 50 * 1024 * 1024 || !file.name.toLowerCase().endsWith('.json')) {
+      setError('只允许上传不超过 50MB 的 JSON 文件');
+      return;
+    }
     setUploading(true);
     setError('');
     try {
@@ -38,13 +44,31 @@ export default function FilePicker({ value, onChange, disabled, onInspect, onUpl
     }
   };
 
+  const selectDesktopFile = async () => {
+    setUploading(true); setError('');
+    try {
+      const selected = await window.lstDesktop?.selectSourceFile();
+      if (!selected) return;
+      setFileInfo({ name: selected.name, size: selected.size });
+      onChange(selected.path);
+      onUpload?.({ uploadId: '', path: selected.path, name: selected.name, size: selected.size });
+      if (onInspect) {
+        try { onInspect(await inspect(selected.path)); } catch { /* desktop inspection is optional */ }
+      }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '选择文件失败');
+    } finally { setUploading(false); }
+  };
+
   return (
     <div className="file-picker">
-      <div className="input-group">
-        <label>文件路径</label>
-        <input type="text" value={value} onChange={e => onChange(e.target.value)}
-          placeholder="./bookSource.json" disabled={disabled} />
-      </div>
+      {showPathInput && (
+        <div className="input-group">
+          <label>文件路径</label>
+          <input type="text" value={value} onChange={e => onChange(e.target.value)}
+            placeholder="./bookSource.json" disabled={disabled || Boolean(window.lstDesktop)} />
+        </div>
+      )}
 
       <div className={`drop-zone ${dragOver ? 'drag-over' : ''}`}
         onDragOver={e => { e.preventDefault(); setDragOver(true); }}
@@ -53,8 +77,8 @@ export default function FilePicker({ value, onChange, disabled, onInspect, onUpl
           const f = e.dataTransfer.files[0]; if (f) handleUpload(f); }}>
         <p>📂 拖拽 JSON 文件到此处上传</p>
         <p className="or">或</p>
-        <button onClick={() => ref.current?.click()} disabled={disabled || uploading}>
-          {uploading ? '上传中...' : '选择文件'}
+        <button onClick={() => window.lstDesktop ? void selectDesktopFile() : ref.current?.click()} disabled={disabled || uploading}>
+          {uploading ? '上传中...' : window.lstDesktop ? '打开书源文件' : '选择文件'}
         </button>
         <input ref={ref} type="file" accept=".json" style={{ display: 'none' }}
           disabled={disabled}
@@ -62,7 +86,7 @@ export default function FilePicker({ value, onChange, disabled, onInspect, onUpl
       </div>
 
       {fileInfo && <div className="file-info">📄 {fileInfo.name} ({formatSize(fileInfo.size)})</div>}
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
     </div>
   );
 }

@@ -1,0 +1,1 @@
+# Artifact Verification`n`nVerify SHA-256 against `checksums-sha256.txt`, then inspect provenance and package content. A matching hash does not make a dirty or unsigned development artifact a formal release.

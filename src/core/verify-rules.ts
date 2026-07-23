@@ -20,7 +20,8 @@ import type {
 } from './rule-engine/types.js';
 import { executeRule, executeRuleOnScope, detectItemKind } from './rule-engine/executor.js';
 import { resolveSearchUrl, resolveCandidateUrl } from './rule-engine/url-resolver.js';
-import { isSafeURL, filterCustomHeaders } from './validate-online.js';
+import { filterCustomHeaders } from './validate-online.js';
+import { secureFetch, type SecureHttpTransport } from './secure-http-client.js';
 import { parseHeaderField } from '../utils/safe-json.js';
 import { DEFAULT_TIMEOUT, DEFAULT_USER_AGENT, DEFAULT_SEARCH_KEYWORDS } from '../constants/defaults.js';
 
@@ -44,6 +45,7 @@ interface SafeFetchOptions {
   method?: string;
   body?: string;
   extraHeaders?: Record<string, string>;
+  transport?: SecureHttpTransport;
 }
 
 async function safeFetch(
@@ -51,144 +53,35 @@ async function safeFetch(
   source: BookSource,
   options: SafeFetchOptions = {},
 ): Promise<SafeFetchResult> {
-  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
-  const method = (options.method ?? 'GET').toUpperCase();
-  const MAX_REDIRECTS = 5;
-
-  if (!options.allowPrivateNetwork) {
-    const safety = await isSafeURL(url, false);
-    if (!safety.safe) {
-      return { ok: false, status: 0, body: '', url, finalUrl: url, duration: 0, failureReason: 'ssrf_blocked', error: safety.error };
-    }
-  }
-
   const headers: Record<string, string> = {
     'User-Agent': DEFAULT_USER_AGENT,
-    'Accept': 'text/html,application/json,*/*',
+    Accept: 'text/html,application/json,*/*',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
   if (source.header) {
-    try {
-      const custom = parseHeaderField(source.header);
-      Object.assign(headers, filterCustomHeaders(custom));
-    } catch { /* ignore */ }
+    try { Object.assign(headers, filterCustomHeaders(parseHeaderField(source.header))); } catch { /* malformed source header remains unusable, never permissive */ }
   }
-  if (options.extraHeaders) {
-    Object.assign(headers, filterCustomHeaders(options.extraHeaders));
+  if (options.extraHeaders) Object.assign(headers, filterCustomHeaders(options.extraHeaders));
+  const transport = options.transport ?? { fetch: secureFetch } satisfies SecureHttpTransport;
+  const response = await transport.fetch(url, {
+    timeout: options.timeout ?? DEFAULT_TIMEOUT,
+    maxBodyBytes: 256 * 1024,
+    maxRedirects: 5,
+    headers,
+    method: options.method,
+    body: options.body,
+    allowPrivate: options.allowPrivateNetwork === true,
+  });
+  if (response.error) {
+    const error = response.error.toLowerCase();
+    const failureReason: SafeFetchResult['failureReason'] = error.includes('blocked') || error.includes('private') || error.includes('protocol') || error.includes('userinfo')
+      ? 'ssrf_blocked'
+      : error.includes('timeout') ? 'timeout'
+        : error.includes('dns') || error.includes('resolution') ? 'dns_failed'
+          : error.includes('connect') || error.includes('tls') ? 'connection_error' : 'network_error';
+    return { ok: false, status: response.status, body: '', url, finalUrl: response.resolvedUrl, duration: response.timing.totalMs, failureReason, error: response.error };
   }
-
-  const startTime = Date.now();
-  let currentUrl = url;
-  let redirectCount = 0;
-
-  try {
-    const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), timeout);
-
-    let response: Response;
-    try {
-      response = await fetch(currentUrl, {
-        method,
-        headers,
-        body: method === 'POST' ? (options.body || undefined) : undefined,
-        signal: controller.signal,
-        redirect: 'manual',
-      });
-    } finally {
-      clearTimeout(tid);
-    }
-
-    while (
-      (response.status === 301 || response.status === 302 ||
-       response.status === 307 || response.status === 308) &&
-      redirectCount < MAX_REDIRECTS
-    ) {
-      const location = response.headers.get('location');
-      if (!location) break;
-
-      const redirectUrl = new URL(location, currentUrl).toString();
-
-      if (!options.allowPrivateNetwork) {
-        const redirectSafety = await isSafeURL(redirectUrl, false);
-        if (!redirectSafety.safe) {
-          return {
-            ok: false, status: 0, body: '',
-            url, finalUrl: redirectUrl,
-            duration: Date.now() - startTime,
-            failureReason: 'ssrf_blocked',
-            error: `SSRF blocked on redirect: ${redirectSafety.error}`,
-          };
-        }
-      }
-
-      currentUrl = redirectUrl;
-      redirectCount++;
-
-      const redirectMethod =
-        (response.status === 307 || response.status === 308) ? method : 'GET';
-      const redirectBody =
-        (response.status === 307 || response.status === 308) ? options.body : undefined;
-
-      const tid2 = setTimeout(() => controller.abort(), timeout);
-      try {
-        response = await fetch(currentUrl, {
-          method: redirectMethod,
-          headers,
-          body: redirectMethod === 'POST' ? (redirectBody || undefined) : undefined,
-          signal: controller.signal,
-          redirect: 'manual',
-        });
-      } finally {
-        clearTimeout(tid2);
-      }
-    }
-
-    const reader = response.body?.getReader();
-    const chunks: Uint8Array[] = [];
-    if (reader) {
-      let total = 0;
-      const MAX = 256 * 1024;
-      try {
-        while (total < MAX) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          total += value.length;
-        }
-      } finally {
-        reader.releaseLock();
-      }
-    }
-    const body = Buffer.concat(chunks).toString('utf-8');
-    const duration = Date.now() - startTime;
-
-    return {
-      ok: response.ok,
-      status: response.status,
-      body,
-      url,
-      finalUrl: currentUrl,
-      contentType: response.headers.get('content-type') ?? undefined,
-      duration,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    let failureReason: SafeFetchResult['failureReason'] = 'network_error';
-    if (msg.includes('abort') || msg.includes('AbortError') || msg.includes('timeout')) {
-      failureReason = 'timeout';
-    } else if (msg.includes('ENOTFOUND') || msg.includes('DNS') || msg.includes('getaddrinfo')) {
-      failureReason = 'dns_failed';
-    } else if (msg.includes('ECONNREFUSED') || msg.includes('ECONNRESET') || msg.includes('TLS') || msg.includes('certificate')) {
-      failureReason = 'connection_error';
-    }
-    return {
-      ok: false, status: 0, body: '',
-      url, finalUrl: currentUrl,
-      duration: Date.now() - startTime,
-      failureReason,
-      error: msg,
-    };
-  }
+  return { ok: response.status >= 200 && response.status < 300, status: response.status, body: response.body, url, finalUrl: response.resolvedUrl, contentType: response.headers['content-type'], duration: response.timing.totalMs };
 }
 
 // ── Error page detection ──
@@ -229,6 +122,7 @@ export async function verifyRuleSearch(
     classification?: CategoryLabel;
     timeout?: number;
     allowPrivateNetwork?: boolean;
+    transport?: SecureHttpTransport;
   } = {},
 ): Promise<RuleVerifyDetail> {
   const logs: string[] = [];
@@ -276,6 +170,7 @@ export async function verifyRuleSearch(
       method: resolved.method,
       body: resolved.body,
       extraHeaders: resolved.headers,
+      transport: options.transport,
     });
 
     logs.push(`HTTP ${fetchResult.status}, ${fetchResult.body.length} bytes`);
@@ -349,7 +244,7 @@ export async function verifyRuleSearch(
 export async function verifyRuleBookInfo(
   source: BookSource,
   bookUrl: string,
-  options: { timeout?: number; allowPrivateNetwork?: boolean } = {},
+  options: { timeout?: number; allowPrivateNetwork?: boolean; transport?: SecureHttpTransport } = {},
 ): Promise<RuleVerifyDetail> {
   const logs: string[] = [];
   const startTime = Date.now();
@@ -381,6 +276,7 @@ export async function verifyRuleBookInfo(
     const fetchResult = await safeFetch(resolvedUrl, source, {
       timeout: options.timeout,
       allowPrivateNetwork: options.allowPrivateNetwork,
+      transport: options.transport,
     });
 
     logs.push(`HTTP ${fetchResult.status}, ${fetchResult.body.length} bytes`);
@@ -444,7 +340,7 @@ export async function verifyRuleBookInfo(
 export async function verifyRuleToc(
   source: BookSource,
   tocUrl: string,
-  options: { timeout?: number; allowPrivateNetwork?: boolean } = {},
+  options: { timeout?: number; allowPrivateNetwork?: boolean; transport?: SecureHttpTransport } = {},
 ): Promise<RuleVerifyDetail> {
   const logs: string[] = [];
   const startTime = Date.now();
@@ -476,6 +372,7 @@ export async function verifyRuleToc(
     const fetchResult = await safeFetch(resolvedUrl, source, {
       timeout: options.timeout,
       allowPrivateNetwork: options.allowPrivateNetwork,
+      transport: options.transport,
     });
 
     logs.push(`HTTP ${fetchResult.status}, ${fetchResult.body.length} bytes`);
@@ -547,7 +444,7 @@ export async function verifyRuleToc(
 export async function verifyRuleContent(
   source: BookSource,
   contentUrl: string,
-  options: { timeout?: number; allowPrivateNetwork?: boolean } = {},
+  options: { timeout?: number; allowPrivateNetwork?: boolean; transport?: SecureHttpTransport } = {},
 ): Promise<RuleVerifyDetail> {
   const logs: string[] = [];
   const startTime = Date.now();
@@ -660,6 +557,8 @@ export interface VerifyAllOptions {
   classification?: CategoryLabel;
   timeout?: number;
   allowPrivateNetwork?: boolean;
+  /** Trusted internal seam for fully offline tests; production defaults to secureFetch. */
+  transport?: SecureHttpTransport;
   maxPages?: number;
   /** v1.6: stop after this stage (default 'content' = full chain) */
   maxStage?: 'search' | 'bookInfo' | 'toc' | 'content';

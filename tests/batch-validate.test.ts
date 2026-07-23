@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { BookSource } from '../src/types/book-source.js';
 import type { StageResult } from '../src/core/rule-engine/types.js';
+import { FakeSecureHttpTransport } from './helpers/fake-secure-http-transport.js';
 
 function makeMockAnalysis(overrides: Record<string, unknown> = {}) {
   return {
@@ -112,8 +113,8 @@ const bookInfoHtml = '<html><body><div class="book-info"><h1 class="book-title">
 const tocHtml = '<html><body><div class="chapter-list"><div class="chapter"><a href="/chapter/1">Ch1</a></div></div></body></html>';
 const contentHtml = '<html><body><div id="content">This is a long enough content text that should pass the minimum length check for the content validation stage.</div></body></html>';
 
-function makeResponse(body: string, status = 200): Response {
-  return new Response(body, { status, headers: { 'content-type': 'text/html' } });
+function makeResponse(body: string, status = 200): { body: string; status: number; contentType: string } {
+  return { body, status, contentType: 'text/html' };
 }
 
 const FULL_SOURCE: BookSource = {
@@ -124,35 +125,30 @@ const FULL_SOURCE: BookSource = {
   ruleContent: { content: '#content' },
 };
 
-afterEach(() => { vi.restoreAllMocks(); if ((globalThis as any).__origFetch) { globalThis.fetch = (globalThis as any).__origFetch; delete (globalThis as any).__origFetch; } });
+afterEach(() => { vi.restoreAllMocks(); });
 
-function installFetch(routes: Record<string, Response>) {
-  const calls: Array<{ url: string }> = [];
-  const orig = globalThis.fetch;
-  (globalThis as any).__origFetch = orig;
-  globalThis.fetch = (async (input: any) => {
-    const urlStr = typeof input === 'string' ? input : input?.url ?? '';
-    calls.push({ url: urlStr });
-    for (const [key, resp] of Object.entries(routes)) { if (urlStr.includes(key)) return resp.clone(); }
-    return makeResponse('Not Found', 404);
-  }) as any;
-  return { calls, restore: () => { globalThis.fetch = orig; delete (globalThis as any).__origFetch; } };
+function installFetch(routes: Record<string, { body: string; status: number; contentType: string }>) {
+  const transport = new FakeSecureHttpTransport((url) => {
+    for (const [key, response] of Object.entries(routes)) {
+      if (url.includes(key)) return { status: response.status, body: response.body, headers: { 'content-type': response.contentType } };
+    }
+    return { status: 404, body: 'Not Found', headers: { 'content-type': 'text/html' } };
+  });
+  return { transport, calls: transport.calls };
 }
 
 describe('runBatchValidation mode behavior', () => {
   it('standard stops at toc, no content', async () => {
-    const { calls, restore } = installFetch({ '/search': makeResponse(searchHtml), '/book/1': makeResponse(bookInfoHtml), '/read/1': makeResponse(tocHtml), '/chapter/1': makeResponse(contentHtml) });
+    const { calls, transport } = installFetch({ '/search': makeResponse(searchHtml), '/book/1': makeResponse(bookInfoHtml), '/read/1': makeResponse(tocHtml), '/chapter/1': makeResponse(contentHtml) });
     const { runBatchValidation } = await import('../src/core/batch-validate.js');
-    const result = await runBatchValidation(FULL_SOURCE, 'standard', { timeout: 5000, keyword: 'test' });
-    restore();
+    const result = await runBatchValidation(FULL_SOURCE, 'standard', { timeout: 5000, keyword: 'test', transport });
     expect(result.allStages.map(s => s.stage)).toEqual(['search', 'bookInfo', 'toc']);
     expect(calls.filter(c => c.url.includes('/chapter/')).length).toBe(0);
   });
   it('deep fetches content', async () => {
-    const { calls, restore } = installFetch({ '/search': makeResponse(searchHtml), '/book/1': makeResponse(bookInfoHtml), '/read/1': makeResponse(tocHtml), '/chapter/1': makeResponse(contentHtml) });
+    const { calls, transport } = installFetch({ '/search': makeResponse(searchHtml), '/book/1': makeResponse(bookInfoHtml), '/read/1': makeResponse(tocHtml), '/chapter/1': makeResponse(contentHtml) });
     const { runBatchValidation } = await import('../src/core/batch-validate.js');
-    const result = await runBatchValidation(FULL_SOURCE, 'deep', { timeout: 5000, keyword: 'test' });
-    restore();
+    const result = await runBatchValidation(FULL_SOURCE, 'deep', { timeout: 5000, keyword: 'test', transport });
     expect(result.allStages.map(s => s.stage)).toEqual(['search', 'bookInfo', 'toc', 'content']);
     expect(calls.filter(c => c.url.includes('/chapter/')).length).toBe(1);
   });
@@ -160,25 +156,22 @@ describe('runBatchValidation mode behavior', () => {
 
 describe('verifyAllRules maxStage', () => {
   it('maxStage=toc stops before content', async () => {
-    const { calls, restore } = installFetch({ '/search': makeResponse(searchHtml), '/book/1': makeResponse(bookInfoHtml), '/read/1': makeResponse(tocHtml), '/chapter/1': makeResponse(contentHtml) });
+    const { calls, transport } = installFetch({ '/search': makeResponse(searchHtml), '/book/1': makeResponse(bookInfoHtml), '/read/1': makeResponse(tocHtml), '/chapter/1': makeResponse(contentHtml) });
     const { verifyAllRules } = await import('../src/core/verify-rules.js');
-    const result = await verifyAllRules(FULL_SOURCE, { keyword: 'test', timeout: 5000, maxStage: 'toc' });
-    restore();
+    const result = await verifyAllRules(FULL_SOURCE, { keyword: 'test', timeout: 5000, maxStage: 'toc', transport });
     expect(result.stages.length).toBe(3);
     expect(result.stages.map(s => s.stage)).toEqual(['search', 'bookInfo', 'toc']);
   });
   it('maxStage=content runs all 4', async () => {
-    const { calls, restore } = installFetch({ '/search': makeResponse(searchHtml), '/book/1': makeResponse(bookInfoHtml), '/read/1': makeResponse(tocHtml), '/chapter/1': makeResponse(contentHtml) });
+    const { calls, transport } = installFetch({ '/search': makeResponse(searchHtml), '/book/1': makeResponse(bookInfoHtml), '/read/1': makeResponse(tocHtml), '/chapter/1': makeResponse(contentHtml) });
     const { verifyAllRules } = await import('../src/core/verify-rules.js');
-    const result = await verifyAllRules(FULL_SOURCE, { keyword: 'test', timeout: 5000, maxStage: 'content' });
-    restore();
+    const result = await verifyAllRules(FULL_SOURCE, { keyword: 'test', timeout: 5000, maxStage: 'content', transport });
     expect(result.stages.length).toBe(4);
   });
   it('book_url_missing stops after search', async () => {
-    const { restore } = installFetch({ '/search': makeResponse('<div class="book"><span class="name">NoLink</span></div>') });
+    const { transport } = installFetch({ '/search': makeResponse('<div class="book"><span class="name">NoLink</span></div>') });
     const { verifyAllRules } = await import('../src/core/verify-rules.js');
-    const result = await verifyAllRules({ ...FULL_SOURCE, ruleSearch: { bookList: '.book', name: '.name', bookUrl: '.name@href' } }, { keyword: 'test', timeout: 5000 });
-    restore();
+    const result = await verifyAllRules({ ...FULL_SOURCE, ruleSearch: { bookList: '.book', name: '.name', bookUrl: '.name@href' } }, { keyword: 'test', timeout: 5000, transport });
     expect(result.stages.length).toBe(1);
     expect(result.stages[0].errors).toContain('book_url_missing');
   });

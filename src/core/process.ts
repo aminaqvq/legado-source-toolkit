@@ -2,6 +2,8 @@ import type { BookSource, AvailabilityStatus } from '../types/book-source.js';
 import type { ProcessOptions, ProcessReport, ProcessSummary, SourceAnalysis, ZoneStats } from '../types/analysis.js';
 import { readBookSources, readBookSourcesFromMixed } from './parse.js';
 import { cleanBookSourceName } from './clean-name.js';
+import { cleanSourceName } from './name-cleaning/index.js';
+import type { NameCleaningMode } from './name-cleaning/types.js';
 import { normalizeUrl } from './normalize-url.js';
 import { classifySource } from './classify.js';
 import { validateStructure } from './validate-structure.js';
@@ -9,6 +11,7 @@ import { checkConnectivityCached as checkConnectivity, resetConnectivityCache } 
 import { checkSearchUrl } from './validate-search.js';
 import { calculateScore } from './score.js';
 import { dedupeSources } from './dedupe.js';
+import { groupFingerprint, sourceFingerprint } from './source-fingerprint.js';
 import { splitByCategory } from './split.js';
 import { writeJsonFile, ensureOutputDir, writeTextFile } from '../utils/fs.js';
 import { generateSourcesCsv, generateDuplicatesCsv } from '../utils/csv.js';
@@ -27,8 +30,11 @@ import { analyzeIdentityCollisions } from './identity-collision.js';
 import { finalizeAssessmentWithIdentity, indexCollisionMembers } from './assessment.js';
 import { buildAssessmentSummary } from './assessment-summary.js';
 import type { SourceAssessment, IdentityCollisionGroup } from '../types/disposition.js';
+import { buildValidationAssessment, buildValidationSnapshot, createExportPreview, resolveOutputScope, shouldIncludeByScope, writeValidationSnapshot } from './validation-retention.js';
+import { createExportProfile, reexportFromSnapshot } from './snapshot-reexport.js';
 import pLimit from 'p-limit';
 import path from 'node:path';
+import fs from 'node:fs';
 
 /**
  * Main processing pipeline.
@@ -36,6 +42,7 @@ import path from 'node:path';
 export async function processSources(options: ProcessOptions): Promise<ProcessReport> {
   const log = (msg: string) => { options.onLog?.(msg); };
   const setPhase = (phase: string) => { options.onPhaseChange?.(phase); };
+  const throwIfCancelled = () => { if (options.shouldCancel?.()) throw new Error('JOB_CANCELLED'); };
 
   // v1.6 batch validation summary accumulator
   let batchValidationSummary: import('../types/analysis.js').BatchValidationSummary | undefined;
@@ -57,6 +64,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
 
   info(`Found ${sources.length} book source(s) across ${allPaths.length} input(s)`);
   log(`✓ 找到 ${sources.length} 个书源 (共 ${allPaths.length} 个来源)`);
+  options.onSourceTotal?.(sources.length);
 
   if (sources.length === 0) {
     warn('Input file contains no sources. Exiting.');
@@ -64,7 +72,9 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   }
 
   // ═══ Step 1a: Scan all sources for JavaScript (static, no network) ═══
+  throwIfCancelled();
   for (let i = 0; i < analyses.length; i++) {
+    analyses[i].sourceFingerprint = sourceFingerprint(sources[i]);
     analyses[i].js = scanSourceForJs(sources[i]);
   }
 
@@ -74,11 +84,13 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     if (options.onlyEnabled && sources[i].enabled !== true) {
       analyses[i].kept = false;
       analyses[i].removedReason = 'Filtered: --only-enabled (source not enabled)';
+      analyses[i].transformations?.push(filterEvent(i, 'filter.only-enabled', '仅保留启用书源', false));
       filterCount++;
     }
     if (!options.keepDisabled && sources[i].enabled === false) {
       analyses[i].kept = false;
       analyses[i].removedReason = 'Filtered: disabled source excluded';
+      analyses[i].transformations?.push(filterEvent(i, 'filter.disabled', '已排除 disabled 书源', false));
       filterCount++;
     }
   }
@@ -97,6 +109,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
       if (nameDead || groupDead) {
         analyses[i].kept = false;
         analyses[i].removedReason = `Filtered: dead source keyword match (${nameDead ? 'name' : ''}${nameDead && groupDead ? '+' : ''}${groupDead ? 'group' : ''})`;
+        analyses[i].transformations?.push(filterEvent(i, 'filter.dead-keyword', '名称或分组命中死源关键词', false));
         deadFilterCount++;
       }
     }
@@ -110,15 +123,51 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   setPhase('名称清洗');
   heading('Phase 1/6: Name cleaning');
   for (let i = 0; i < analyses.length; i++) {
-    const result = cleanBookSourceName(sources[i].bookSourceName ?? '', {
-      mode: options.nameMode,
-      keepLatinWhenNeeded: options.keepLatinWhenNeeded,
-      fallbackUrl: sources[i].bookSourceUrl ?? undefined,
-      sourceIndex: i,
-    });
-    analyses[i].cleanedName = result.cleaned;
-    analyses[i].cleanNameSteps = result.steps;
-    analyses[i].warnings.push(...result.warnings);
+    const name = sources[i].bookSourceName ?? '';
+    if (isNameCleaningMode(options.nameMode)) {
+      const result = cleanSourceName(name, { mode: options.nameMode, sourceIndex: i });
+      const savedDecision = options.nameDecisions?.find((item) => item.sourceIndex === i);
+      const decision = savedDecision?.sourceFingerprint === analyses[i].sourceFingerprint ? savedDecision : undefined;
+      const selectedName = decision?.selectedName || result.selectedName;
+      analyses[i].nameCleaning = decision
+        ? { ...result, selectedName, selectedMode: decision.selectedMode, manuallyConfirmed: true }
+        : result;
+      analyses[i].baseCleanName = selectedName;
+      analyses[i].dedupeKeyName = selectedName;
+      analyses[i].displayName = selectedName;
+      analyses[i].cleanedName = selectedName;
+      analyses[i].cleanNameSteps = result.events.map((event) => ({ reason: event.ruleId, from: event.before, to: event.after }));
+      analyses[i].transformations?.push(...result.events.map((event) => ({ ...event, stage: 'name-clean' as const, field: 'bookSourceName' })));
+      if (decision) analyses[i].transformations?.push({ id: `${i}-manual-name`, sourceIndex: i, stage: 'manual-decision', ruleId: 'name.manual-decision', category: 'manual', field: 'baseCleanName', before: result.selectedName, after: selectedName, reason: decision.reason, reversible: true });
+      analyses[i].warnings.push(...result.warnings);
+    } else {
+      const result = cleanBookSourceName(name, { mode: options.nameMode, keepLatinWhenNeeded: options.keepLatinWhenNeeded, fallbackUrl: sources[i].bookSourceUrl ?? undefined, sourceIndex: i });
+      analyses[i].baseCleanName = result.cleaned;
+      analyses[i].dedupeKeyName = result.cleaned;
+      analyses[i].displayName = result.cleaned;
+      analyses[i].cleanedName = result.cleaned;
+      analyses[i].cleanNameSteps = result.steps;
+      analyses[i].warnings.push(...result.warnings);
+    }
+  }
+  const nameBuckets = new Map<string, number[]>();
+  for (const analysis of analyses) {
+    const name = analysis.baseCleanName?.trim();
+    if (!name) continue;
+    const members = nameBuckets.get(name) ?? [];
+    members.push(analysis.index);
+    nameBuckets.set(name, members);
+  }
+  for (const members of nameBuckets.values()) {
+    if (members.length < 2) continue;
+    for (const index of members) {
+      const analysis = analyses[index];
+      if (!analysis.warnings.includes('NORMALIZED_NAME_COLLISION')) analysis.warnings.push('NORMALIZED_NAME_COLLISION');
+      if (analysis.nameCleaning && !analysis.nameCleaning.warnings.includes('NORMALIZED_NAME_COLLISION')) {
+        analysis.nameCleaning.warnings.push('NORMALIZED_NAME_COLLISION');
+        analysis.nameCleaning.needsReview = true;
+      }
+    }
   }
   success(`Names cleaned (mode: ${options.nameMode})`);
   log(`✓ 名称清洗完成 (模式: ${options.nameMode})`);
@@ -141,11 +190,14 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
       if (analyses[i].urlStatus !== 'VALID_HTTP') {
         analyses[i].kept = false;
         analyses[i].removedReason = 'Filtered: non-HTTP source excluded';
+        analyses[i].transformations?.push(filterEvent(i, 'filter.non-http', '已排除非 HTTP 书源', false));
         nhCount++;
       }
     }
     if (nhCount > 0) info(`Filtered ${nhCount} non-HTTP source(s)`);
   }
+  // Capture filter eligibility once; later disposition and manual decisions may not restore it.
+  for (const analysis of analyses) analysis.preFilterKept = analysis.kept;
 
   // ═══ Step 4: Classify ═══
   setPhase('分类');
@@ -180,6 +232,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   log(`✓ 结构校验完成: ${analyses.length - invalidCount - warnCount} OK, ${warnCount} 警告, ${invalidCount} 无效`);
 
   // ═══ Step 6: Online validation (if enabled) ═══
+  throwIfCancelled();
   if (options.online) {
     resetConnectivityCache();
     setPhase('在线验证');
@@ -191,6 +244,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     let connDone = 0;
     const connectivityTasks = analyses.map((analysis, i) =>
       limit(async () => {
+        throwIfCancelled();
         try {
           const result = await checkConnectivity(sources[i], {
             timeout: options.timeout,
@@ -203,10 +257,12 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
           }
           if (result.headerStatus) analysis.headerStatus = result.headerStatus;
         } catch (e: unknown) {
+          if (options.shouldCancel?.()) throw e;
           const msg = e instanceof Error ? e.message : String(e);
           analysis.connectivityStatus = 'CONNECT_ERROR';
           analysis.connectivityDetail = `Error: ${msg}`;
         }
+        throwIfCancelled();
         connDone++;
         options.onProgress?.('connectivity', connDone, analyses.length);
         progress(connDone, analyses.length, 'Connectivity');
@@ -219,6 +275,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
       log(`⚠ 连通性检查部分失败: ${msg}`);
       warn(`Connectivity check partial failure: ${msg}`);
     }
+    throwIfCancelled();
     success('Connectivity checks complete');
     log('✓ 连通性检查完成');
 
@@ -227,6 +284,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     let searchDone = 0;
     const searchTasks = analyses.map((analysis, i) =>
       limit(async () => {
+        throwIfCancelled();
         try {
           const result = await checkSearchUrl(sources[i], analysis.inferredGroup, {
             timeout: options.timeout,
@@ -234,10 +292,12 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
           analysis.searchStatus = result.status;
           analysis.searchDetail = result.detail;
         } catch (e: unknown) {
+          if (options.shouldCancel?.()) throw e;
           const msg = e instanceof Error ? e.message : String(e);
           analysis.searchStatus = 'SEARCH_FAILED';
           analysis.searchDetail = `Error: ${msg}`;
         }
+        throwIfCancelled();
         searchDone++;
         options.onProgress?.('search', searchDone, analyses.length);
         progress(searchDone, analyses.length, 'Search');
@@ -250,6 +310,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
       log(`⚠ 搜索验证部分失败: ${msg}`);
       warn(`Search validation partial failure: ${msg}`);
     }
+    throwIfCancelled();
     success('Search checks complete');
     log('✓ 搜索验证完成');
   } else {
@@ -313,18 +374,28 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   info(`Assessment: ${assessments.length} sources, ${collisionResult.groups.length} collision group(s)`);
   log(`✓ 评估完成: ${assessments.length} 个源, ${collisionResult.groups.length} 个碰撞组`);
 
-  // ═══ Step 8: Deduplicate ═══
+  // Snapshot-v2 Web runs never call the legacy dedupe engine. Duplicate decisions
+  // are applied only after the immutable snapshot exists, by dedupe-v2.
+  const snapshotPipeline = options.initialExportProfile !== undefined;
   setPhase('去重');
-  const dedupeResult = dedupeSources(sources, analyses, {
-    level: options.dedupeLevel,
-    allowRiskyDedupe: options.allowRiskyDedupe,
-  });
-  for (let i = 0; i < analyses.length; i++) {
-    analyses[i].kept = dedupeResult.kept[i];
+  const preDedupeKept = analyses.map((analysis) => analysis.kept);
+  const dedupeResult = snapshotPipeline
+    ? { kept: preDedupeKept, groups: [] }
+    : dedupeSources(sources, analyses, { level: options.dedupeLevel, allowRiskyDedupe: options.allowRiskyDedupe });
+  for (const group of dedupeResult.groups) {
+    const members = [group.keptIndex, ...group.removedIndices];
+    group.groupFingerprint = groupFingerprint(members.map((index) => analyses[index].sourceFingerprint ?? String(index)));
   }
-  const removedCount = analyses.filter((a) => !a.kept).length;
-  success(`Deduplication complete: ${removedCount} removed (level: ${options.dedupeLevel})`);
-  log(`✓ 去重完成: 移除 ${removedCount} 个 (级别: ${options.dedupeLevel})`);
+  for (let i = 0; i < analyses.length; i++) {
+    const before = preDedupeKept[i];
+    analyses[i].kept = before && dedupeResult.kept[i];
+    if (before && !analyses[i].kept) {
+      analyses[i].transformations?.push({ id: `${i}-dedupe`, sourceIndex: i, stage: 'dedupe', ruleId: 'dedupe.auto-remove', category: 'dedupe', field: 'kept', before: true, after: false, reason: '自动去重建议移除此重复成员', reversible: true });
+    }
+  }
+  const autoRemovedCount = analyses.filter((a) => !a.kept).length;
+  success(`Deduplication complete: ${autoRemovedCount} removed${snapshotPipeline ? ' (snapshot-v2 export pending)' : ` (level: ${options.dedupeLevel})`}`);
+  log(`✓ 去重完成: 移除 ${autoRemovedCount} 个${snapshotPipeline ? '（快照导出待执行）' : ` (级别: ${options.dedupeLevel})`}`);
 
   // ═══ Step 9: Apply group mode ═══
   log('应用分组模式...');
@@ -373,36 +444,11 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     }
   }
 
-  // ═══ Step 10: Build output filtering ═══
-  // Default cleaned-sources excludes dead/timeout/forbidden
-  const excludedAvail: Set<string> = new Set();
-  if (!options.includeUnavailable) {
-    excludedAvail.add('dead');
-    excludedAvail.add('timeout');
-    excludedAvail.add('forbidden');
-    excludedAvail.add('invalid');
-  }
-  if (!options.includeUnknown) {
-    excludedAvail.add('unknown');
-  }
-  if (!options.includeComplex) {
-    excludedAvail.add('complex_unverified');
-  }
-
-  // kept = dedupe result AND availability filter
-  for (let i = 0; i < analyses.length; i++) {
-    if (!analyses[i].kept) continue;
-    if (excludedAvail.has(analyses[i].availability)) {
-      analyses[i].kept = false;
-      analyses[i].removedReason = `Excluded: availability=${analyses[i].availability}`;
-    }
-  }
-
   // ═══ Step 7b (moved): Batch deep validation (v1.6) — only for target sources ═══
   if (options.validateMode) {
-    // Target: kept + valid HTTP + structurally sound
+    // Target validation facts must not depend on legacy duplicate removal.
     const batchTargets = analyses.filter((a) =>
-      a.kept &&
+      (snapshotPipeline ? a.preFilterKept !== false : a.kept) &&
       a.urlStatus === 'VALID_HTTP' &&
       a.validationStatus !== 'STRUCTURE_INVALID',
     );
@@ -421,6 +467,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
 
       const batchTasks = batchTargets.map((analysis) =>
         batchLimit(async () => {
+          throwIfCancelled();
           const src = sources[analysis.index];
           const startTime = Date.now();
 
@@ -430,6 +477,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
           });
 
           const durationMs = Date.now() - startTime;
+          throwIfCancelled();
 
           // Populate analysis fields
           analysis.batchValidationMode = batchMode;
@@ -451,6 +499,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
         }),
       );
       await Promise.all(batchTasks);
+      throwIfCancelled();
       success(`Batch deep validation complete: ${batchDone} target source(s)`);
       log(`✓ 批量深度校验完成: ${batchDone}/${totalTargets} 个目标源`);
 
@@ -463,6 +512,7 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   }
 
   // ═══ Pass 3: Finalize assessment with identity collision info ═══
+  throwIfCancelled();
   setPhase('最终决议');
   for (const assessment of assessments) {
     const info = collisionMap.get(assessment.index);
@@ -474,17 +524,36 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     const assessment = assessments[i];
     if (assessment) {
       const d = assessment.disposition;
-      if (d === 'hard-invalid' || d === 'duplicate-variant') {
+      if (d === 'hard-invalid' || (!snapshotPipeline && d === 'duplicate-variant' && !options.keepDuplicateVariants)) {
         analyses[i].kept = false;
         analyses[i].removedReason = `Disposition: ${d} — ${assessment.dispositionReasons.join('; ')}`;
       }
     }
   }
 
-  const keptAnalyses = analyses.filter((a) => a.kept);
-  const finalSources: BookSource[] = keptAnalyses.map((a) => {
+  if (!snapshotPipeline) applyDedupeDecisions(analyses, assessments, dedupeResult.groups, options);
+
+  // Derive scope membership only after all hard filters, dispositions, and manual dedupe decisions.
+  // This does not mutate `kept`, so a temporary validation state cannot become a permanent removal.
+  const outputScope = resolveOutputScope(options);
+  options.outputScope = outputScope;
+  for (let i = 0; i < analyses.length; i++) {
+    const analysis = analyses[i];
+    const sourceId = `${analysis.sourceFingerprint ?? 'source'}:${analysis.index}`;
+    analysis.validationAssessment = buildValidationAssessment(sourceId, analysis);
+    analysis.exportIncluded = analysis.kept && shouldIncludeByScope(analysis.validationAssessment.status, outputScope);
+  }
+
+  const removedCount = analyses.filter((analysis) => !analysis.kept).length;
+  applyQualityStars(analyses, dedupeResult.groups, options);
+  for (const analysis of analyses) {
+    for (const event of analysis.transformations ?? []) event.sourceId = analysis.sourceFingerprint;
+  }
+
+  const keptAnalyses = analyses.filter((a) => a.exportIncluded);
+  let finalSources: BookSource[] = keptAnalyses.map((a) => {
     const src = { ...sources[a.index] };
-    src.bookSourceName = a.cleanedName || src.bookSourceName;
+    src.bookSourceName = a.displayName || a.baseCleanName || a.cleanedName || src.bookSourceName;
     src.bookSourceGroup = a.finalGroup;
     if (options.writeNormalizedUrl && a.normalizedUrl && a.urlStatus === 'VALID_HTTP') {
       src.bookSourceUrl = a.normalizedUrl;
@@ -494,21 +563,100 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
       (src as Record<string, unknown>)['originalName'] = a.originalName;
       (src as Record<string, unknown>)['originalUrl'] = a.originalUrl;
       (src as Record<string, unknown>)['cleanedName'] = a.cleanedName;
+      (src as Record<string, unknown>)['baseCleanName'] = a.baseCleanName;
+      (src as Record<string, unknown>)['displayName'] = a.displayName;
       (src as Record<string, unknown>)['finalCategory'] = a.inferredGroup;
     }
     return src;
   });
 
-  // ═══ Step 11a: Legado compatibility validation ═══
+  // Build unified assessment summary
+  const assessmentSummary = buildAssessmentSummary(assessments, collisionResult.groups);
+
+  // ═══ Step 11b: Build summary ═══
+  const validationSnapshot = buildValidationSnapshot(analyses.map((analysis) => ({
+    originalIndex: analysis.index,
+    sourceId: analysis.validationAssessment!.sourceId,
+    originalSource: sources[analysis.index],
+    assessment: analysis.validationAssessment!,
+    hardFilterPassed: analysis.preFilterKept !== false,
+    score: analysis.score,
+    warnings: analysis.warnings,
+    risks: analysis.risks,
+    originalName: analysis.originalName,
+    baseCleanName: analysis.baseCleanName,
+    originalUrl: analysis.originalUrl,
+  })));
+  const summary = buildSummary(analyses, sources, dedupeResult.groups.length, removedCount, false, batchValidationSummary, 'exported');
+  const exportPreview = createExportPreview(validationSnapshot, outputScope);
+
+  // Merge assessment data into ProcessReport
+  const mergedSummary = {
+    ...summary,
+    assessmentSummary,
+    validationRetention: {
+      outputScope,
+      snapshotId: validationSnapshot.snapshotId,
+      snapshotCreatedAt: validationSnapshot.createdAt,
+      ...validationSnapshot.summary,
+      exportCount: exportPreview.exportCount,
+      scopeExcludedCount: exportPreview.scopeExcludedCount,
+    },
+  } as ProcessSummary & { assessmentSummary: typeof assessmentSummary };
+
+  // A source becomes progress-complete only after all task-required validation,
+  // disposition, and export-scope decisions are stable. This does not change its
+  // ValidationStatus or whether it is ultimately exported.
+  for (const analysis of analyses) options.onSourceComplete?.(`${analysis.sourceFingerprint ?? 'source'}:${analysis.index}`);
+
+  const report: ProcessReport & { assessments?: SourceAssessment[]; collisionGroups?: IdentityCollisionGroup[]; assessmentSummary?: ReturnType<typeof buildAssessmentSummary> } = {
+    summary: mergedSummary,
+    sources: analyses,
+    duplicates: dedupeResult.groups,
+    assessments,
+    collisionGroups: collisionResult.groups,
+    assessmentSummary,
+    validationSnapshot,
+  } as any;
+
+  if (options.dryRun) {
+    info('Dry run — skipping file output.');
+    log('⊘ 试运行模式 — 跳过文件输出');
+    return report;
+  }
+
+  // ═══ Step 12: Persist snapshot, then derive the first export offline ═══
+  throwIfCancelled();
+  setPhase('保存校验快照');
+  log('正在保存校验快照...');
+  ensureOutputDir(options.outDir);
+  const reportsDir = path.join(options.outDir, 'reports');
+  ensureOutputDir(reportsDir);
+  // The snapshot is the recovery boundary: export failures must never erase it.
+  writeValidationSnapshot(path.join(reportsDir, 'validation-snapshot.json'), validationSnapshot);
+  options.onArtifacts?.({ snapshotAvailable: true });
+  if (options.initialExportProfile) {
+    setPhase('首次离线导出');
+    const profile = createExportProfile(validationSnapshot, options.initialExportProfile);
+    const manifest = reexportFromSnapshot(validationSnapshot, profile, { runDir: options.outDir, networkPolicy: 'forbid' });
+    // Keep the compatibility artifacts and report sourced from the same snapshot-v2
+    // export, not from the legacy `analysis.kept` path.
+    finalSources = JSON.parse(fs.readFileSync(path.join(options.outDir, 'exports', manifest.exportId, 'sources.json'), 'utf8')) as BookSource[];
+    report.initialExport = { profile, manifest };
+    summary.output.total = manifest.summary.finalOutputCount;
+    summary.removed.duplicateCount = manifest.summary.removedByDedupe;
+    report.summary.output.total = manifest.summary.finalOutputCount;
+    report.summary.removed.duplicateCount = manifest.summary.removedByDedupe;
+  }
+
+  // ═══ Legado compatibility applies to the exact exported object set ═══
   setPhase('Legado 兼容性检查');
   log('正在验证 Legado 兼容性...');
   let legadoIssues = 0;
   let legadoFixes = 0;
   for (const src of finalSources) {
-    const compat = validateLegadoCompatibility(src as unknown as Record<string, unknown>);
-    legadoIssues += compat.totalIssues;
-    const fixes = autoFixLegadoIssues(src as unknown as Record<string, unknown>);
-    legadoFixes += fixes;
+    legadoIssues += validateLegadoCompatibility(src as unknown as Record<string, unknown>).totalIssues;
+    legadoFixes += autoFixLegadoIssues(src as unknown as Record<string, unknown>);
   }
   if (legadoIssues > 0 || legadoFixes > 0) {
     info(`Legado compatibility: ${legadoIssues} issue(s) found, ${legadoFixes} auto-fixed`);
@@ -518,36 +666,10 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     log('✓ Legado 兼容性: 全部通过');
   }
 
-  // Build unified assessment summary
-  const assessmentSummary = buildAssessmentSummary(assessments, collisionResult.groups);
+  setPhase('生成报告');
+  log('正在生成报告和输出...');
 
-  // ═══ Step 11b: Build summary ═══
-  const summary = buildSummary(analyses, sources, dedupeResult.groups.length, removedCount, excludedAvail.size > 0, batchValidationSummary);
-
-  // Merge assessment data into ProcessReport
-  const mergedSummary = { ...summary, assessmentSummary } as ProcessSummary & { assessmentSummary: typeof assessmentSummary };
-
-  const report: ProcessReport & { assessments?: SourceAssessment[]; collisionGroups?: IdentityCollisionGroup[]; assessmentSummary?: ReturnType<typeof buildAssessmentSummary> } = {
-    summary: mergedSummary,
-    sources: analyses,
-    duplicates: dedupeResult.groups,
-    assessments,
-    collisionGroups: collisionResult.groups,
-    assessmentSummary,
-  } as any;
-
-  if (options.dryRun) {
-    info('Dry run — skipping file output.');
-    log('⊘ 试运行模式 — 跳过文件输出');
-    return report;
-  }
-
-  // ═══ Step 12: Write output files ═══
-  setPhase('输出写入');
-  log('正在写入输出文件...');
-  ensureOutputDir(options.outDir);
-
-  // 1. cleaned-sources.json (only kept + availability-filtered)
+  // 1. cleaned-sources.json (legacy compatibility artifact; snapshot-v2 exports live under exports/<exportId>)
   writeJsonFile(
     path.join(options.outDir, 'cleaned-sources.json'),
     finalSources,
@@ -578,12 +700,16 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
   }
 
   // 4. Reports
-  const reportsDir = path.join(options.outDir, 'reports');
-  ensureOutputDir(reportsDir);
-
   writeJsonFile(path.join(reportsDir, 'summary.json'), summary, true);
   writeJsonFile(path.join(reportsDir, 'sources.json'), analyses, true);
   writeJsonFile(path.join(reportsDir, 'duplicates.json'), dedupeResult.groups, true);
+  writeJsonFile(path.join(reportsDir, 'options.json'), serializableOptions(options), true);
+  writeJsonFile(path.join(reportsDir, 'transformations.json'), analyses.flatMap((analysis) => analysis.transformations ?? []), true);
+  writeJsonFile(path.join(reportsDir, 'process-report.json'), report, true);
+  writeJsonFile(path.join(reportsDir, 'name-cleaning.json'), analyses.map((analysis) => ({ index: analysis.index, sourceId: analysis.sourceFingerprint, originalName: analysis.originalName, baseCleanName: analysis.baseCleanName, dedupeKeyName: analysis.dedupeKeyName, displayName: analysis.displayName, result: analysis.nameCleaning })), true);
+  // Preserve prior, fingerprinted decisions unless this run explicitly supplies replacements.
+  if (options.nameDecisions !== undefined) writeJsonFile(path.join(reportsDir, 'name-decisions.json'), options.nameDecisions, true);
+  if (options.dedupeDecisions !== undefined) writeJsonFile(path.join(reportsDir, 'dedupe-decisions.json'), options.dedupeDecisions, true);
   writeTextFile(path.join(reportsDir, 'sources.csv'), generateSourcesCsv(analyses));
   writeTextFile(path.join(reportsDir, 'duplicates.csv'), generateDuplicatesCsv(dedupeResult.groups));
 
@@ -643,6 +769,10 @@ export async function processSources(options: ProcessOptions): Promise<ProcessRe
     success('Output consistency: all checks passed');
     log('✓ 输出一致性检查: 全部通过');
   }
+
+  options.onArtifacts?.({ reportAvailable: true, exportAvailable: true, outputCommitted: true });
+  setPhase('提交输出结果');
+  log('✓ 输出已提交');
 
   // ── Console summary ──
   heading('Results');
@@ -727,8 +857,8 @@ function computeAvailability(
   }
 }
 
-function buildZoneStats(analyses: SourceAnalysis[], sources: BookSource[], which: 'all' | 'kept'): ZoneStats & { averageRespondTime: number; measuredAverageRespondTime: number | null } {
-  const filtered = which === 'kept' ? analyses.filter((a) => a.kept) : analyses;
+function buildZoneStats(analyses: SourceAnalysis[], sources: BookSource[], which: 'all' | 'kept' | 'exported'): ZoneStats & { averageRespondTime: number; measuredAverageRespondTime: number | null } {
+  const filtered = which === 'kept' ? analyses.filter((a) => a.kept) : which === 'exported' ? analyses.filter((a) => a.exportIncluded) : analyses;
   const categoryCounts: Record<string, number> = {};
   const availabilityCounts: Record<string, number> = {};
   const typeCounts: Record<string, number> = {};
@@ -786,9 +916,10 @@ function buildSummary(
   removedCount: number,
   _filterUnavailable: boolean,
   batchValidation?: import('../types/analysis.js').BatchValidationSummary,
+  outputScope: 'kept' | 'exported' = 'kept',
 ): ProcessSummary {
   const input = buildZoneStats(analyses, sources, 'all');
-  const output = buildZoneStats(analyses, sources, 'kept');
+  const output = buildZoneStats(analyses, sources, outputScope);
 
   let unavailableCount = 0;
   for (const a of analyses) {
@@ -812,6 +943,89 @@ function buildSummary(
     batchValidation,
   };
 }
+
+function serializableOptions(options: ProcessOptions): Omit<ProcessOptions, 'onPhaseChange' | 'onLog' | 'onProgress'> {
+  const { onPhaseChange: _onPhaseChange, onLog: _onLog, onProgress: _onProgress, ...serializable } = options;
+  return serializable;
+}
+
+function isNameCleaningMode(mode: import('../types/book-source.js').NameMode): mode is NameCleaningMode {
+  return mode === 'cautious' || mode === 'standard' || mode === 'pure';
+}
+
+function filterEvent(sourceIndex: number, ruleId: string, reason: string, after: boolean): import('../types/analysis.js').TransformationEvent {
+  return { id: `${sourceIndex}-${ruleId}`, sourceIndex, stage: 'filter', ruleId, category: 'filter', field: 'kept', before: true, after, reason, reversible: false };
+}
+
+function applyDedupeDecisions(
+  analyses: SourceAnalysis[],
+  assessments: SourceAssessment[],
+  groups: import('../types/analysis.js').DuplicateGroup[],
+  options: ProcessOptions,
+): void {
+  for (const decision of options.dedupeDecisions ?? []) {
+    const group = groups.find((item) => item.groupId === decision.groupId);
+    if (!group || decision.groupFingerprint !== group.groupFingerprint) continue;
+    const members = [group.keptIndex, ...group.removedIndices];
+    for (const index of members) {
+      const analysis = analyses[index];
+      const before = analysis.kept;
+      const requested = decision.notDuplicate || decision.retainedIndices.includes(index);
+      const finalDisposition = assessments[index]?.disposition;
+      const preFilterEligible = analysis.preFilterKept !== false
+        && analysis.validationStatus !== 'STRUCTURE_INVALID'
+        && finalDisposition !== 'hard-invalid';
+      if (requested && preFilterEligible) {
+        analysis.kept = true;
+        analysis.removedReason = null;
+      } else if (!requested && analysis.kept) {
+        analysis.kept = false;
+        analysis.removedReason = `Manual duplicate decision: ${decision.reason}`;
+      }
+      analysis.transformations?.push({ id: `${index}-manual-dedupe-${group.groupId}`, sourceIndex: index, stage: 'manual-decision', ruleId: 'dedupe.manual-decision', category: 'dedupe', field: 'kept', before, after: analysis.kept, reason: decision.reason, reversible: true, metadata: { duplicateGroupId: group.groupId, requested, preFilterEligible } });
+    }
+  }
+}
+
+function applyQualityStars(
+  analyses: SourceAnalysis[],
+  groups: import('../types/analysis.js').DuplicateGroup[],
+  options: ProcessOptions,
+): void {
+  for (const analysis of analyses) analysis.displayName = analysis.baseCleanName || analysis.cleanedName || analysis.originalName;
+  if (!options.appendQualityStars) return;
+  for (const group of groups) {
+    const retained = [group.keptIndex, ...group.removedIndices]
+      .map((index) => analyses[index])
+      .filter((analysis) => analysis.kept && analysis.preFilterKept !== false)
+      .sort(compareQualityRank);
+    if (retained.length < 2) continue;
+    for (let rank = 0; rank < retained.length; rank++) {
+      const stars = Math.max(0, Math.min(3, retained.length - 1) - rank);
+      if (!stars) continue;
+      const analysis = retained[rank];
+      const before = analysis.displayName || analysis.baseCleanName || analysis.originalName;
+      const after = `${analysis.baseCleanName || analysis.cleanedName || analysis.originalName}${'★'.repeat(stars)}`;
+      analysis.displayName = after;
+      analysis.transformations?.push({ id: `${analysis.index}-quality-stars-${group.groupId}`, sourceIndex: analysis.index, stage: 'display-name', ruleId: 'name.append-quality-stars', category: 'display-name', field: 'displayName', before, after, reason: `该书源在当前重复组的保留成员中排名第 ${rank + 1}`, reversible: true, metadata: { duplicateGroupId: group.groupId, rank: rank + 1, retainedCount: retained.length, score: analysis.score, stars } });
+    }
+  }
+}
+
+function compareQualityRank(a: SourceAnalysis, b: SourceAnalysis): number {
+  return b.score - a.score
+    || validationRank(b) - validationRank(a)
+    || searchRank(b) - searchRank(a)
+    || contentRank(b) - contentRank(a)
+    || a.risks.length - b.risks.length
+    || ruleCompleteness(b) - ruleCompleteness(a)
+    || a.index - b.index;
+}
+
+function validationRank(analysis: SourceAnalysis): number { return analysis.validationStatus === 'STRUCTURE_OK' ? 2 : analysis.validationStatus === 'STRUCTURE_WARN' ? 1 : 0; }
+function searchRank(analysis: SourceAnalysis): number { return analysis.searchStatus === 'SEARCH_PARSE_OK' || analysis.searchStatus === 'SEARCH_RULE_LIKELY_OK' ? 1 : 0; }
+function contentRank(analysis: SourceAnalysis): number { return analysis.ruleVerifyContentStatus === 'PASS' ? 1 : 0; }
+function ruleCompleteness(analysis: SourceAnalysis): number { return Object.values(analysis.scoreBreakdown).filter((value) => value > 0).length; }
 
 function createEmptyReport(): ProcessReport {
   return {

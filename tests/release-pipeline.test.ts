@@ -5,8 +5,10 @@
  * Tests are self-contained (no real pipeline execution needed for most).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, copyFileSync } from 'node:fs';
+import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { buildBuildIdentity, validateBuildIdentity } from '../src/release/build-identity.js';
@@ -16,25 +18,32 @@ import { verifyAuditEvidence } from '../src/release/verify.js';
 
 // ── Test helper: temp dir ──
 
-let tmpCounter = 0;
-
 function tmpDir(name: string): string {
-  tmpCounter++;
-  const dir = join(process.cwd(), '.tmp-test', `f002-${tmpCounter}-${name}`);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  return dir;
+  return mkdtempSync(join(tmpdir(), `lst-f002-${name}-`));
 }
 
-function cleanupTmp(): void {
-  rmSync(join(process.cwd(), '.tmp-test'), { recursive: true, force: true });
+function cleanupTmp(dir: string): void {
+  rmSync(dir, { recursive: true, force: true });
+}
+
+function gitFixture(): string {
+  const dir = tmpDir('git');
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, 'src', 'entry.ts'), 'export const fixture = true;\n');
+  writeFileSync(join(dir, 'package.json'), '{"name":"release-fixture","version":"1.0.0"}\n');
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: "9.0"\n');
+  for (const args of [['init'], ['config', 'user.name', 'P1 Test'], ['config', 'user.email', 'p1@example.invalid'], ['add', '.'], ['commit', '-m', 'initial']]) {
+    execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+  }
+  return dir;
 }
 
 // ── Test 1: Clean build identity metadata ──
 
 describe('F-002: Build Identity', () => {
   it('1: should generate valid build identity metadata', async () => {
-    const id = await buildBuildIdentity({ allowDirty: true });
+    const dir = gitFixture();
+    const id = await buildBuildIdentity({ allowDirty: true, projectRoot: dir });
     expect(id.schemaVersion).toBe('1.0');
     expect(id.projectName).toBe('legado-source-toolkit');
     expect(id.projectVersion).toMatch(/^\d+\.\d+/);
@@ -47,29 +56,34 @@ describe('F-002: Build Identity', () => {
     expect(id.environment.nodeVersion).toMatch(/^v\d+/);
     expect(id.timing.startedAt).toBeTruthy();
     expect(id.timing.finishedAt).toBeTruthy();
+    cleanupTmp(dir);
   });
 });
 
 // ── Test 2: Dirty tree rejects formal release ──
 
 describe('F-002: Dirty tree rejection', () => {
+  it('records every untracked file in an isolated dirty development identity', async () => {
+    const dir = gitFixture();
+    writeFileSync(join(dir, 'untracked-source.txt'), 'dirty\n');
+    const id = await buildBuildIdentity({ allowDirty: true, projectRoot: dir });
+
+    expect(id.files.sourceTreeSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(id.files.untrackedFiles).toEqual([expect.objectContaining({ path: 'untracked-source.txt', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) })]);
+    expect(id.files.untrackedFileCount).toBe(1);
+    cleanupTmp(dir);
+  });
+
   it('2: should set nonRelease flag in dirty tree with allowDirty=false', async () => {
-    // Use a dirty test dir with extra file
-    const testDir = tmpDir('dirty-reject');
+    const testDir = gitFixture();
     writeFileSync(join(testDir, 'stray.txt'), 'dirty');
 
-    // We pass allowDirty=false — since the project root is dirty, nonRelease should be true
-    const id = await buildBuildIdentity({ allowDirty: false });
-    // The workspace IS dirty (we have uncommitted changes), so nonRelease must be true
-    if (id.git.dirty) {
-      expect(id.nonRelease).toBe(true);
-    }
-    // With allowDirty=true, nonRelease should be undefined
-    const id2 = await buildBuildIdentity({ allowDirty: true });
-    if (id2.git.dirty) {
-      expect(id2.nonRelease).toBeUndefined();
-    }
-    cleanupTmp();
+    const id = await buildBuildIdentity({ allowDirty: false, projectRoot: testDir });
+    expect(id.git.dirty).toBe(true);
+    expect(id.nonRelease).toBe(true);
+    const id2 = await buildBuildIdentity({ allowDirty: true, projectRoot: testDir });
+    expect(id2.nonRelease).toBe(true);
+    cleanupTmp(testDir);
   });
 });
 
@@ -89,7 +103,7 @@ describe('F-002: Manifest tamper detection', () => {
     const errors = verifyManifest(dir, manifest);
     expect(errors.length).toBeGreaterThan(0);
     expect(errors.some(e => e.includes('HASH_MISMATCH'))).toBe(true);
-    cleanupTmp();
+    cleanupTmp(dir);
   });
 });
 
@@ -106,7 +120,7 @@ describe('F-002: File tamper detection', () => {
     const errors = verifyManifest(dir, manifest);
     expect(errors.length).toBeGreaterThan(0);
     expect(errors.some(e => e.includes('HASH_MISMATCH'))).toBe(true);
-    cleanupTmp();
+    cleanupTmp(dir);
   });
 });
 
@@ -114,7 +128,7 @@ describe('F-002: File tamper detection', () => {
 
 describe('F-002: Cross-build substitution', () => {
   it('5: should detect provenance buildId mismatch in command results', async () => {
-    const dir = tmpDir('cross-build');
+    const dir = gitFixture();
     const auditDir = join(dir, 'audit-evidence');
     mkdirSync(auditDir, { recursive: true });
     mkdirSync(join(auditDir, 'logs'), { recursive: true });
@@ -135,7 +149,7 @@ describe('F-002: Cross-build substitution', () => {
     expect(buildIdCheck).toBeTruthy();
     expect(buildIdCheck!.passed).toBe(false);
 
-    cleanupTmp();
+    cleanupTmp(dir);
   });
 });
 
@@ -163,7 +177,7 @@ describe('F-002: Missing fields', () => {
     expect(schemaCheck).toBeTruthy();
     expect(schemaCheck!.passed).toBe(false);
 
-    cleanupTmp();
+    cleanupTmp(dir);
   });
 });
 
@@ -171,7 +185,8 @@ describe('F-002: Missing fields', () => {
 
 describe('F-002: NOT_RUN enforcement', () => {
   it('7: should flag NOT_RUN commands as failures', () => {
-    const runner = createCommandRunner('test-build', '.tmp-test/notrun');
+    const dir = tmpDir('notrun');
+    const runner = createCommandRunner('test-build', join(dir, 'logs'));
 
     // Run a skipped command
     runCommand(runner, { label: 'skipped-step', cmd: 'echo', args: ['hello'], skip: true });
@@ -184,7 +199,7 @@ describe('F-002: NOT_RUN enforcement', () => {
     // This is a unit-level check on the status value itself
     expect(runner.results[0].status).not.toBe('PASS');
 
-    rmSync('.tmp-test', { recursive: true, force: true });
+    cleanupTmp(dir);
   });
 });
 
@@ -210,7 +225,7 @@ describe('F-002: Order independence', () => {
     const errors2 = verifyManifest(dir, reversed);
     expect(errors2.length).toBe(0); // Order must not matter
 
-    cleanupTmp();
+    cleanupTmp(dir);
   });
 });
 
@@ -239,7 +254,7 @@ describe('F-002: Path traversal prevention', () => {
     const hasTraversal = safeManifest.some(e => e.path.includes('..'));
     expect(hasTraversal).toBe(false);
 
-    cleanupTmp();
+    cleanupTmp(dir);
   });
 });
 
@@ -263,6 +278,6 @@ describe('F-002: Sensitive file exclusion', () => {
     expect(manifestPaths).not.toContain('.git/HEAD');
     expect(manifestPaths).not.toContain('node_modules/dep.js');
 
-    cleanupTmp();
+    cleanupTmp(dir);
   });
 });

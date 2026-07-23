@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "commit": "8e6272da1acc79493269aea802cc996b4d8e9099",
+  "dirty": true,
+  "node": "v24.18.0",
+  "pnpm": "unknown",
+  "electron": "43.1.1",
+  "electronBuilder": "26.15.3",
+  "appVersion": "1.6.0-rc.1",
+  "builtAt": "2026-07-23T09:37:00.075Z",
+  "command": "desktop:dist:win",
+  "signed": false,
+  "artifacts": [
+    {
+      "name": "Legado-Source-Toolkit-Portable-1.6.0-rc.1-x64.exe",
+      "bytes": 102161670,
+      "sha256": "55fbb118f98b257fd0001952d67618a17066b82544a34a84838c832f3c4465bb"
+    },
+    {
+      "name": "Legado-Source-Toolkit-Setup-1.6.0-rc.1-x64.exe",
+      "bytes": 102391787,
+      "sha256": "cd19aa7b4289a425be314da86e65c3eed52a96c196d2f8dabc70b0d8498a9a9a"
+    },
+    {
+      "name": "Legado-Source-Toolkit-Setup-1.6.0-rc.1-x64.exe.blockmap",
+      "bytes": 109524,
+      "sha256": "d2d8a6da5a647dd2c36762c020d659f4c3a2cb37ca14aa73b3c09c8cbd7e2572"
+    },
+    {
+      "name": "win-unpacked/Legado Source Toolkit.exe",
+      "bytes": 225486336,
+      "sha256": "95b03407d2ff7e27a5a0008758fee2df9ac8a4cf6f9db4220f7b29727c52ff78"
+    },
+    {
+      "name": "win-unpacked/resources/elevate.exe",
+      "bytes": 107520,
+      "sha256": "9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37"
+    }
+  ],
+  "tests": {
+    "unit": "run separately",
+    "e2e": "run separately",
+    "desktop": "run separately"
+  },
+  "knownLimitations": [
+    "Unsigned pre-release build unless CSC_LINK is supplied.",
+    "No automatic update channel is configured."
+  ]
+}

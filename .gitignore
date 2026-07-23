@@ -1,16 +1,21 @@
 # ── Dependencies ──
 node_modules/
+
+# ── Local archived artifacts ──
+archive/
 .pnpm-store/
 
 # ── Build output ──
 dist/
 dist-web/
+dist-desktop/
 coverage/
 
 # ── Generated output directories ──
 output-*
 output/
 uploads/
+results/
 reports/
 
 # ── Archives ──

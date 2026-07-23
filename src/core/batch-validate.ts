@@ -43,6 +43,7 @@ import type {
   FailureReason,
 } from './rule-engine/types.js';
 import { verifyAllRules } from './verify-rules.js';
+import type { SecureHttpTransport } from './secure-http-client.js';
 
 // ══════════════════════════════════════════════════════
 //  Batch status type
@@ -94,6 +95,8 @@ export interface BatchSourceValidationResult {
 export interface BatchRunOptions {
   keyword?: string;
   timeout?: number;
+  /** Trusted internal seam for fully offline tests; production defaults to secureFetch. */
+  transport?: SecureHttpTransport;
 }
 
 export async function runBatchValidation(
@@ -117,6 +120,7 @@ export async function runBatchValidation(
     keyword: options.keyword,
     timeout: options.timeout,
     maxStage,
+    transport: options.transport,
   });
 
   const stageResults: StageResult[] = result.stages.map((d) =>

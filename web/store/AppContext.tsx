@@ -1,8 +1,11 @@
 import { createContext, useContext, useState, useCallback, type ReactNode } from 'react';
 import type { ProcessSummary } from '../lib/api-types';
 import { normalizeDisplayDir } from '../utils/dirs';
-
-// ── Shared state shape ──
+import {
+  createDefaultSimpleProcessOptions,
+  migrateLegacyProcessOptions,
+  type SimpleProcessOptions,
+} from '../../src/contracts/simple-process-options';
 
 export type SourceKind = 'none' | 'local-upload' | 'local-path' | 'remote-batch';
 
@@ -18,27 +21,14 @@ export interface UploadState {
   filePath: string;
   fileName: string;
   fileSize: number;
+  sourceCount?: number;
   uploaded: boolean;
   remoteUrls: string[];
-  /** Identifies how the input source was obtained. */
   sourceKind: SourceKind;
-  /** Summary of remote batch fetch results (only set when sourceKind === 'remote-batch'). */
   remoteBatchSummary?: RemoteBatchSummary;
 }
 
-export interface ProcessOptionsState {
-  outDir: string;
-  dedupe: string;
-  groupMode: string;
-  concurrency: number;
-  timeout: number;
-  online: boolean;
-  includeUnknown: boolean;
-  includeComplex: boolean;
-  includeUnavailable: boolean;
-  writeNormalizedUrl: boolean;
-  strict: boolean;
-}
+export type ProcessOptionsState = SimpleProcessOptions;
 
 export interface ProgressBlock {
   done: number;
@@ -48,7 +38,7 @@ export interface ProgressBlock {
 
 export interface ProcessTaskState {
   jobId: string;
-  status: 'idle' | 'running' | 'success' | 'failed';
+  status: 'idle' | 'running' | 'completed' | 'failed' | 'cancelled';
   phase: string;
   completedPhases: string[];
   logs: string[];
@@ -57,6 +47,8 @@ export interface ProcessTaskState {
   inputPath: string;
   totalProgress: number;
   phaseProgress: number;
+  completedSources: number;
+  totalSources: number | null;
   connProgress: ProgressBlock | null;
   searchProgress: ProgressBlock | null;
 }
@@ -64,6 +56,7 @@ export interface ProcessTaskState {
 export interface AppState {
   upload: UploadState;
   processOptions: ProcessOptionsState;
+  processOptionWarnings: string[];
   processTask: ProcessTaskState;
   activeResultDir: string;
   lastSuccessfulResultDir: string;
@@ -77,142 +70,153 @@ interface AppContextValue extends AppState {
   appendLogs: (msgs: string[]) => void;
   finishProcessTask: (summary: ProcessSummary) => void;
   failProcessTask: (error: string) => void;
+  cancelProcessTask: (message?: string) => void;
   clearProcessTask: () => void;
   resetSession: () => void;
 }
 
-// ── Defaults ──
-
-const defaultUpload: UploadState = { uploadId: '', filePath: '', fileName: '', fileSize: 0, uploaded: false, remoteUrls: [], sourceKind: 'none' };
-const defaultProcessOptions: ProcessOptionsState = {
-  outDir: '', dedupe: 'conservative', groupMode: 'category-first',
-  concurrency: 32, timeout: 8000, online: true,
-  includeUnknown: false, includeComplex: true, includeUnavailable: false,
-  writeNormalizedUrl: false, strict: true,
+const defaultUpload: UploadState = {
+  uploadId: '', filePath: '', fileName: '', fileSize: 0, uploaded: false, remoteUrls: [], sourceKind: 'none',
 };
 const defaultProcessTask: ProcessTaskState = {
   jobId: '', status: 'idle', phase: '', completedPhases: [], logs: [], summary: null, resultDir: '', inputPath: '',
-  totalProgress: 0, phaseProgress: 0, connProgress: null, searchProgress: null,
+  totalProgress: 0, phaseProgress: 0, completedSources: 0, totalSources: null, connProgress: null, searchProgress: null,
 };
-
-// ── localStorage keys ──
 
 const LS_UPLOAD = 'lstk_upload';
 const LS_OPTS = 'lstk_processOptions';
 const LS_RESULTDIR = 'lstk_activeResultDir';
 const LS_LASTRESULTDIR = 'lstk_lastResultDir';
+const LS_PROCESS_TASK = 'lstk_processTask';
 
 function loadJSON<T>(key: string, fallback: T): T {
-  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
+  try { const value = localStorage.getItem(key); return value ? JSON.parse(value) : fallback; } catch { return fallback; }
 }
-function saveJSON(key: string, val: unknown) {
-  try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* quota exceeded */ }
+function saveJSON(key: string, value: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* quota exceeded */ }
 }
-
-// ── Initial state with localStorage recovery + migration ──
 
 function initialState(): AppState {
-  const upload = loadJSON<UploadState>(LS_UPLOAD, defaultUpload);
-  // Ensure sourceKind exists on restored data
-  if (!('sourceKind' in upload)) (upload as any).sourceKind = 'none';
-  // Migration: detect old [批量获取] display string → clear invalid filePath
+  const rawUpload = loadJSON<Partial<UploadState>>(LS_UPLOAD, {});
+  const upload: UploadState = { ...defaultUpload, ...rawUpload };
   if (typeof upload.filePath === 'string' && upload.filePath.startsWith('[批量获取]')) {
     upload.filePath = '';
     upload.uploaded = false;
   }
-  // If stale upload without uploadId, reset uploaded status
   if (upload.uploaded && !upload.uploadId) {
     upload.uploaded = false;
     upload.uploadId = '';
   }
-  // Ponytail: filePath is a real file path — never pass through normalizeDisplayDir
 
-  const rawOpts = loadJSON<Partial<ProcessOptionsState>>(LS_OPTS, {});
-  // Remove normalizeDisplayDir from outDir — let the backend be the sole authority
-  const processOptions = Object.assign({}, defaultProcessOptions, rawOpts);
+  const rawOptions = loadJSON<unknown>(LS_OPTS, {});
+  const migration = migrateLegacyProcessOptions(rawOptions, upload.fileName ? defaultResultName(upload.fileName) : '书源-整理结果');
 
-  let activeResultDir = loadJSON<string>(LS_RESULTDIR, '');
-  activeResultDir = normalizeDisplayDir(activeResultDir) || activeResultDir;
-
-  let lastSuccessfulResultDir = loadJSON<string>(LS_LASTRESULTDIR, '');
-  lastSuccessfulResultDir = normalizeDisplayDir(lastSuccessfulResultDir) || lastSuccessfulResultDir;
+  const activeResultDir = normalizeDisplayDir(loadJSON<string>(LS_RESULTDIR, '')) || '';
+  const lastSuccessfulResultDir = normalizeDisplayDir(loadJSON<string>(LS_LASTRESULTDIR, '')) || '';
 
   return {
-    upload, processOptions, processTask: defaultProcessTask,
-    activeResultDir, lastSuccessfulResultDir,
+    upload,
+    processOptions: migration.options,
+    processOptionWarnings: migration.warnings,
+    processTask: { ...defaultProcessTask, ...loadJSON<Partial<ProcessTaskState>>(LS_PROCESS_TASK, {}) },
+    activeResultDir,
+    lastSuccessfulResultDir,
   };
 }
 
-// ── Context ──
+export function defaultResultName(fileName: string): string {
+  const base = fileName.replace(/\.json$/i, '').trim() || '书源';
+  return `${base}-整理结果`;
+}
 
 const AppContext = createContext<AppContextValue>(null as unknown as AppContextValue);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AppState>(initialState);
 
-  const setStateAndPersist = useCallback((key: string, updater: (s: AppState) => Partial<AppState>) => {
-    setState(s => {
-      const patch = updater(s);
+  const setStateAndPersist = useCallback((key: string, updater: (current: AppState) => Partial<AppState>) => {
+    setState(current => {
+      const patch = updater(current);
       if (key === LS_UPLOAD && patch.upload) saveJSON(LS_UPLOAD, patch.upload);
       if (key === LS_OPTS && patch.processOptions) saveJSON(LS_OPTS, patch.processOptions);
-      if (key === LS_RESULTDIR && patch.activeResultDir !== undefined) {
-        saveJSON(LS_RESULTDIR, normalizeDisplayDir(patch.activeResultDir));
-      }
-      if (key === LS_LASTRESULTDIR && patch.lastSuccessfulResultDir !== undefined) {
-        saveJSON(LS_LASTRESULTDIR, normalizeDisplayDir(patch.lastSuccessfulResultDir));
-      }
-      return { ...s, ...patch };
+      if (key === LS_RESULTDIR && patch.activeResultDir !== undefined) saveJSON(LS_RESULTDIR, normalizeDisplayDir(patch.activeResultDir));
+      if (key === LS_LASTRESULTDIR && patch.lastSuccessfulResultDir !== undefined) saveJSON(LS_LASTRESULTDIR, normalizeDisplayDir(patch.lastSuccessfulResultDir));
+      return { ...current, ...patch };
     });
   }, []);
 
-  const setUpload = useCallback((u: Partial<UploadState>) => {
-    setStateAndPersist(LS_UPLOAD, s => ({ upload: { ...s.upload, ...u } }));
+  const setUpload = useCallback((uploadPatch: Partial<UploadState>) => {
+    setStateAndPersist(LS_UPLOAD, current => ({ upload: { ...current.upload, ...uploadPatch } }));
   }, [setStateAndPersist]);
 
-  const setProcessOptions = useCallback((opts: Partial<ProcessOptionsState>) => {
-    // Ponytail: backend is the sole authority for outDir validation — preserve raw input
-    setStateAndPersist(LS_OPTS, s => ({ processOptions: { ...s.processOptions, ...opts } }));
+  const setProcessOptions = useCallback((optionsPatch: Partial<ProcessOptionsState>) => {
+    setStateAndPersist(LS_OPTS, current => ({ processOptions: { ...current.processOptions, ...optionsPatch } }));
   }, [setStateAndPersist]);
 
   const setProcessTask = useCallback((task: Partial<ProcessTaskState>) => {
-    setState(s => ({ ...s, processTask: { ...s.processTask, ...task } }));
+    setState(current => {
+      const processTask = { ...current.processTask, ...task };
+      saveJSON(LS_PROCESS_TASK, processTask);
+      return { ...current, processTask };
+    });
   }, []);
 
-  const appendLog = useCallback((msg: string) => {
-    setState(s => ({ ...s, processTask: { ...s.processTask, logs: [...s.processTask.logs, msg] } }));
+  const appendLog = useCallback((message: string) => {
+    setState(current => {
+      const processTask = { ...current.processTask, logs: [...current.processTask.logs, message] };
+      saveJSON(LS_PROCESS_TASK, processTask);
+      return { ...current, processTask };
+    });
   }, []);
 
-  const appendLogs = useCallback((msgs: string[]) => {
-    setState(s => ({ ...s, processTask: { ...s.processTask, logs: [...s.processTask.logs, ...msgs] } }));
+  const appendLogs = useCallback((messages: string[]) => {
+    setState(current => {
+      const processTask = { ...current.processTask, logs: [...current.processTask.logs, ...messages] };
+      saveJSON(LS_PROCESS_TASK, processTask);
+      return { ...current, processTask };
+    });
   }, []);
 
   const finishProcessTask = useCallback((summary: ProcessSummary) => {
-    setState(s => {
-      const resultDir = normalizeDisplayDir(s.processTask.resultDir || '');
+    setState(current => {
+      const resultDir = normalizeDisplayDir(current.processTask.resultDir || '');
       saveJSON(LS_RESULTDIR, resultDir);
       saveJSON(LS_LASTRESULTDIR, resultDir);
-      return {
-        ...s,
+      const next = {
+        ...current,
         processTask: {
-          ...s.processTask,
-          status: 'success', summary, phase: '', totalProgress: 100, phaseProgress: 100,
-          logs: s.processTask.logs.length > 0 ? s.processTask.logs : ['✅ 处理完成'],
+          ...current.processTask,
+          // The API progress snapshot already proved that all artifacts committed before this terminal transition.
+          status: 'completed' as const, summary, phase: '',
+          logs: current.processTask.logs.length > 0 ? current.processTask.logs : ['✅ 处理完成'],
         },
-        activeResultDir: resultDir || s.activeResultDir,
-        lastSuccessfulResultDir: resultDir || s.lastSuccessfulResultDir,
+        activeResultDir: resultDir || current.activeResultDir,
+        lastSuccessfulResultDir: resultDir || current.lastSuccessfulResultDir,
       };
+      saveJSON(LS_PROCESS_TASK, next.processTask);
+      return next;
     });
   }, []);
 
   const failProcessTask = useCallback((error: string) => {
-    setState(s => ({
-      ...s,
-      processTask: { ...s.processTask, status: 'failed', logs: [...s.processTask.logs, `❌ 失败: ${error}`] },
-    }));
+    setState(current => {
+      const processTask = { ...current.processTask, status: 'failed' as const, logs: [...current.processTask.logs, `❌ 失败: ${error}`] };
+      saveJSON(LS_PROCESS_TASK, processTask);
+      return { ...current, processTask };
+    });
+  }, []);
+
+  const cancelProcessTask = useCallback((message = '任务已取消') => {
+    setState(current => {
+      const processTask = { ...current.processTask, status: 'cancelled' as const, logs: [...current.processTask.logs, `⚪ ${message}`] };
+      saveJSON(LS_PROCESS_TASK, processTask);
+      return { ...current, processTask };
+    });
   }, []);
 
   const clearProcessTask = useCallback(() => {
-    setState(s => ({ ...s, processTask: { ...defaultProcessTask } }));
+    localStorage.removeItem(LS_PROCESS_TASK);
+    setState(current => ({ ...current, processTask: { ...defaultProcessTask } }));
   }, []);
 
   const resetSession = useCallback(() => {
@@ -220,9 +224,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(LS_OPTS);
     localStorage.removeItem(LS_RESULTDIR);
     localStorage.removeItem(LS_LASTRESULTDIR);
+    localStorage.removeItem(LS_PROCESS_TASK);
     setState({
       upload: defaultUpload,
-      processOptions: defaultProcessOptions,
+      processOptions: createDefaultSimpleProcessOptions('书源-整理结果'),
+      processOptionWarnings: [],
       processTask: defaultProcessTask,
       activeResultDir: '',
       lastSuccessfulResultDir: '',
@@ -233,7 +239,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     <AppContext.Provider value={{
       ...state,
       setUpload, setProcessOptions, setProcessTask,
-      appendLog, appendLogs, finishProcessTask, failProcessTask,
+      appendLog, appendLogs, finishProcessTask, failProcessTask, cancelProcessTask,
       clearProcessTask, resetSession,
     }}>
       {children}

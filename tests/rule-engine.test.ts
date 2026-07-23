@@ -175,6 +175,11 @@ describe('selector-regex', () => {
     const result = regexReplace('hello world hello', 'hello', 'hi', true);
     expect(result.text).toBe('hi world hello');
   });
+
+  it('preserves legacy non-Unicode replacement flags while isolating execution', async () => {
+    const { regexReplace } = await import('../src/core/rule-engine/selector-regex.js');
+    expect(regexReplace('a-b', '\\-', '_').text).toBe('a_b');
+  });
 });
 
 // ── JS Sandbox ──

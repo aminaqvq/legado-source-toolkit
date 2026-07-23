@@ -72,6 +72,31 @@ input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .drop-zone .or { margin: 0.5rem 0; color: var(--text-secondary); font-size: 0.85rem; }
 .file-info { padding: 0.5rem; background: #f0fdf4; border-radius: 6px; font-size: 0.85rem; }
 
+/* Simple process panel */
+.process-page { max-width: 900px; }
+.process-section { margin: 1.25rem 0; }
+.selected-file { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; padding: 0.75rem 0.9rem; background: #f0fdf4; border: 1px solid #86efac; border-radius: var(--radius); }
+.selected-file button { margin-left: auto; }
+.more-sources { margin-top: 0.7rem; font-size: 0.86rem; color: var(--text-secondary); }
+.more-sources summary, .advanced-settings summary { cursor: pointer; font-weight: 600; }
+.choice-group { border: 0; padding: 0; margin: 1.5rem 0; min-inline-size: 0; }
+.choice-group legend { font-size: 1.05rem; font-weight: 700; margin-bottom: 0.7rem; }
+.choice-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.7rem; }
+.choice-card { display: flex; gap: 0.6rem; align-items: flex-start; min-width: 0; padding: 0.9rem; border: 2px solid var(--border); border-radius: var(--radius); background: var(--card-bg); cursor: pointer; }
+.choice-card:hover { border-color: var(--primary); }
+.choice-card.selected { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(59,130,246,0.15); }
+.choice-card:has(input:focus-visible) { outline: 3px solid rgba(59,130,246,0.45); outline-offset: 2px; }
+.choice-card.unsupported { background: #f8fafc; }
+.choice-card strong, .choice-card small { display: block; }
+.choice-card small { color: var(--text-secondary); font-size: 0.82rem; margin-top: 0.2rem; }
+.choice-card em { font-style: normal; font-size: 0.72rem; color: #166534; background: #dcfce7; padding: 1px 5px; border-radius: 999px; margin-left: 0.4rem; }
+.choice-hint, .advanced-settings p { color: var(--text-secondary); font-size: 0.84rem; margin-top: 0.5rem; }
+.process-summary, .submit-summary, .advanced-settings { margin: 1.25rem 0; padding: 1rem; border: 1px solid var(--border); background: var(--card-bg); border-radius: var(--radius); }
+.advanced-settings fieldset { border: 0; margin: 0.8rem 0; padding: 0; }
+.advanced-settings label { display: block; margin: 0.55rem 0; }
+.advanced-settings select { margin-left: 0.5rem; padding: 0.35rem; border: 1px solid var(--border); border-radius: 4px; }
+.form-error { margin-left: 0.75rem; color: #b91c1c; font-size: 0.85rem; }
+
 /* Summary cards */
 .summary-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.6rem; }
 .stat-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.85rem; text-align: center; }

@@ -1,0 +1,1 @@
+# Artifact Recovery`n`nArtifact journals contain relative paths and SHA-256 metadata. A download verifies root boundary, regular file, size and hash. Missing or tampered files are blocked rather than regenerated.

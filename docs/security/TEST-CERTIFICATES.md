@@ -1,0 +1,1 @@
+# Test Certificates`n`n`tests/fixtures/tls` is localhost-only test material. It may be trusted only via per-request test CA injection; production TLS validation remains enabled. Test keys must not be packaged.

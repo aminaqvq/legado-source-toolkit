@@ -114,6 +114,7 @@ tr:hover{background:#e8f0fe}
 </div>
 ${batchSection}
 ${failureSection}
+${renderNameCleaningSection(sources)}
 ${renderSourceSection(keptSources, removedSources, duplicates, sources)}
 </div>
 <script>
@@ -127,6 +128,16 @@ function filterAvailability(status,btn){document.querySelectorAll('#availability
 </script>
 </body>
 </html>`;
+}
+
+function renderNameCleaningSection(sources: SourceAnalysis[]): string {
+  const changed = sources.filter(source => (source.nameCleaning?.events.length ?? 0) > 0);
+  if (!changed.length) return '';
+  return `
+<h2>🏷️ 名称清洗事件</h2>
+<table><thead><tr><th>原始名称</th><th>基础名称</th><th>规则</th><th>删除片段</th><th>说明</th></tr></thead><tbody>
+${changed.map(source => source.nameCleaning!.events.map(event => `<tr><td>${escHtml(source.originalName)}</td><td>${escHtml(source.baseCleanName || source.cleanedName)}</td><td>${escHtml(event.ruleId === 'name.remove-trailing-hash-number' ? '移除名称末尾编号' : event.ruleId)}</td><td>${escHtml(event.matchedText)}</td><td>${escHtml(event.reason)}${event.codePoints?.length ? `（${escHtml(event.codePoints.map(point => point.codePoint).join(' '))}）` : ''}</td></tr>`).join('')).join('')}
+</tbody></table>`;
 }
 
 function renderSourceSection(keptSources: SourceAnalysis[], removedSources: SourceAnalysis[], duplicates: any[], sources: SourceAnalysis[]): string {

@@ -25,10 +25,10 @@ import {
   validateConcurrency,
   validateTimeout,
 } from '../services/fetch-urls-service.js';
-import { saveUpload } from '../services/upload-store.js';
+import type { UploadStore } from '../services/upload-store.js';
 import { resolveMaxMergedOutputBytes } from '../../constants/defaults.js';
 
-export function registerFetchUrlsRoutes(app: FastifyInstance): void {
+export function registerFetchUrlsRoutes(app: FastifyInstance, uploadStore: UploadStore): void {
   app.post('/api/fetch-urls', async (request, reply) => {
     const body = request.body as {
       urls?: unknown;
@@ -82,7 +82,7 @@ export function registerFetchUrlsRoutes(app: FastifyInstance): void {
         }
 
         const filename = `remote-batch-${randomUUID()}.json`;
-        const meta = await saveUpload(filename, Buffer.from(serialized, 'utf-8'));
+        const meta = await uploadStore.saveBuffer(filename, Buffer.from(serialized, 'utf-8'));
         inputArtifact = {
           uploadId: meta.uploadId,
           path: meta.relPath,

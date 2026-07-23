@@ -8,7 +8,8 @@ import { realpathSync } from 'node:fs';
 import fs from 'fs-extra';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { saveUpload, listUploads, clearUploads, getUploadedFile } from '../services/upload-store.js';
+import { UploadStore, type UploadMeta } from '../services/upload-store.js';
+import type { ArtifactRepository } from '../services/artifact-repository.js';
 import {
   resolveSafeOutputDir,
   checkWindowsPathHazards,
@@ -19,7 +20,7 @@ import {
 
 // ── Download path resolver (hardened) ──
 
-function resolveDownloadPath(fileParam: string): { safe: boolean; resolved?: string; error?: string } {
+function resolveDownloadPath(fileParam: string, workspaceRoot: string): { safe: boolean; resolved?: string; error?: string } {
   if (!fileParam || typeof fileParam !== 'string') return { safe: false, error: '请指定 file 参数' };
   if (fileParam.includes('\0')) return { safe: false, error: '路径包含非法字符' };
   if (fileParam.includes('..')) return { safe: false, error: '路径穿越被阻止' };
@@ -37,7 +38,7 @@ function resolveDownloadPath(fileParam: string): { safe: boolean; resolved?: str
   // Validate dir name via shared resolver
   let absDir: string;
   try {
-    const resolved = resolveSafeOutputDir(dirName, process.cwd());
+    const resolved = resolveSafeOutputDir(dirName, workspaceRoot);
     absDir = resolved.absolutePath;
   } catch {
     return { safe: false, error: '不允许下载该路径文件' };
@@ -79,7 +80,7 @@ function clamp(n: number, min: number, max: number): number {
 
 // ── Route registration ──
 
-export function registerFilesRoutes(app: FastifyInstance): void {
+export function registerFilesRoutes(app: FastifyInstance, store = new UploadStore(app.workspaceRoot), artifactRepository?: ArtifactRepository): void {
   // ── Upload file ──
   app.post('/api/upload', async (request, reply) => {
     const data = await request.file();
@@ -109,24 +110,30 @@ export function registerFilesRoutes(app: FastifyInstance): void {
     }
 
     const MAX_SIZE = 50 * 1024 * 1024;
-    const buffer = await data.toBuffer();
-    if (buffer.length > MAX_SIZE) {
-      return reply.status(400).send({
-        success: false,
-        error: { code: 'FILE_TOO_LARGE', message: `文件大小不能超过 ${MAX_SIZE / 1024 / 1024}MB` },
-      });
-    }
-
+    let meta: UploadMeta;
     try {
-      JSON.parse(buffer.toString('utf-8'));
-    } catch {
-      return reply.status(400).send({
-        success: false,
-        error: { code: 'INVALID_JSON', message: '文件内容不是有效的 JSON' },
-      });
+      meta = await store.saveStream(data.filename, data.file);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === 'FILE_TOO_LARGE' || data.file.truncated) {
+        return reply.status(413).send({ success: false, error: { code: 'FILE_TOO_LARGE', message: `文件大小不能超过 ${MAX_SIZE / 1024 / 1024}MB` } });
+      }
+      throw error;
     }
 
-    const meta = await saveUpload(data.filename, buffer);
+    if (data.file.truncated) {
+      await store.remove(meta.uploadId);
+      return reply.status(413).send({ success: false, error: { code: 'FILE_TOO_LARGE', message: `文件大小不能超过 ${MAX_SIZE / 1024 / 1024}MB` } });
+    }
+
+    // JSON validity is checked from the safely persisted file; this avoids buffering
+    // the multipart body before enforcing the stream limit.
+    try {
+      JSON.parse(await fs.readFile(meta.absPath, 'utf8'));
+    } catch {
+      await store.remove(meta.uploadId);
+      return reply.status(400).send({ success: false, error: { code: 'INVALID_JSON', message: '文件内容不是有效的 JSON' } });
+    }
     return {
       success: true,
       data: {
@@ -140,8 +147,8 @@ export function registerFilesRoutes(app: FastifyInstance): void {
 
   // ── List uploads ──
   app.get('/api/uploads', async () => {
-    const files = await listUploads();
-    const relFiles = files.map(f => path.relative(process.cwd(), f).replace(/\\/g, '/'));
+    const files = await store.list();
+    const relFiles = files.map(f => path.relative(app.workspaceRoot, f).replace(/\\/g, '/'));
     return { success: true, data: { files: relFiles } };
   });
 
@@ -157,7 +164,7 @@ export function registerFilesRoutes(app: FastifyInstance): void {
       });
     }
 
-    const meta = getUploadedFile(uploadId);
+    const meta = store.get(uploadId);
     if (!meta) {
       return reply.status(404).send({
         success: false,
@@ -166,7 +173,7 @@ export function registerFilesRoutes(app: FastifyInstance): void {
     }
 
     // Path validation
-    const uploadsDir = path.resolve('uploads');
+    const uploadsDir = path.resolve(app.workspaceRoot, 'uploads');
     const resolved = path.resolve(meta.absPath);
     const rel = path.relative(uploadsDir, resolved);
     if (rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -235,7 +242,7 @@ export function registerFilesRoutes(app: FastifyInstance): void {
   // ── Download a result file ──
   app.get('/api/download', async (request, reply) => {
     const { file } = request.query as { file?: string };
-    const check = resolveDownloadPath(file ?? '');
+    const check = resolveDownloadPath(file ?? '', app.workspaceRoot);
     if (!check.safe || !check.resolved) {
       return reply.status(403).send({
         success: false,
@@ -256,9 +263,35 @@ export function registerFilesRoutes(app: FastifyInstance): void {
       .send(fs.createReadStream(check.resolved));
   });
 
+  app.get('/api/artifacts/:artifactId', async (request, reply) => {
+    const { artifactId } = request.params as { artifactId: string };
+    if (!artifactRepository || !/^[0-9a-f-]{36}$/i.test(artifactId)) {
+      return reply.status(400).send({ success: false, error: { code: 'INVALID_ARTIFACT_ID', message: 'artifactId 格式无效' } });
+    }
+    const record = artifactRepository.get(artifactId);
+    if (!record) return reply.status(404).send({ success: false, error: { code: 'ARTIFACT_NOT_FOUND', message: '产物不存在' } });
+    return { success: true, data: record };
+  });
+
+  app.get('/api/artifacts/:artifactId/download', async (request, reply) => {
+    const { artifactId } = request.params as { artifactId: string };
+    if (!artifactRepository || !/^[0-9a-f-]{36}$/i.test(artifactId)) {
+      return reply.status(400).send({ success: false, error: { code: 'INVALID_ARTIFACT_ID', message: 'artifactId 格式无效' } });
+    }
+    const resolved = artifactRepository.resolve(artifactId);
+    if (!resolved) return reply.status(404).send({ success: false, error: { code: 'ARTIFACT_NOT_FOUND', message: '产物不存在' } });
+    if (resolved.status !== 'ready' || !resolved.absolutePath) {
+      return reply.status(409).send({ success: false, error: { code: resolved.status === 'tampered' ? 'ARTIFACT_TAMPERED' : 'ARTIFACT_MISSING', message: '产物文件不可安全下载' } });
+    }
+    return reply
+      .type(resolved.record.mediaType ?? 'application/octet-stream')
+      .header('Content-Disposition', `attachment; filename="${resolved.record.safeDownloadName}"`)
+      .send(fs.createReadStream(resolved.absolutePath));
+  });
+
   // ── Clear uploads ──
   app.delete('/api/uploads', async () => {
-    await clearUploads();
+    await store.clear();
     return { success: true, data: { message: '已清理' } };
   });
 }

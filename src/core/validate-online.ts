@@ -19,13 +19,15 @@ import {
   parseSecureUrl,
   resolveAndClassify,
   secureFetch,
+  type SecureHttpTransport,
 } from './secure-http-client.js';
 
 export interface OnlineCheckOptions {
   timeout?: number;
   retry?: number;
   userAgent?: string;
-  allowPrivateNetwork?: boolean;
+  /** Trusted internal seam for fully offline tests; production defaults to secureFetch. */
+  transport?: SecureHttpTransport;
 }
 
 export interface ConnectivityResult {
@@ -156,7 +158,8 @@ export async function checkConnectivity(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const startTime = Date.now();
-      const result = await secureFetch(url!, {
+      const transport = options.transport ?? { fetch: secureFetch } satisfies SecureHttpTransport;
+      const result = await transport.fetch(url!, {
         timeout,
         connectTimeout: timeout,
         idleTimeout: timeout,
@@ -164,7 +167,6 @@ export async function checkConnectivity(
         maxRedirects: 5,
         userAgent,
         headers,
-        allowPrivate: !!options.allowPrivateNetwork,
       });
       const responseTime = Date.now() - startTime;
 

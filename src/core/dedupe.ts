@@ -23,7 +23,9 @@ export function dedupeSources(
   options: DedupeOptions,
 ): DedupeResult {
   const n = sources.length;
-  const kept = new Array<boolean>(n).fill(true);
+  // Dedupe is a refinement, never an authority: pre-filtered sources stay out
+  // of both winner selection and duplicate groups.
+  const kept = analyses.map((analysis) => analysis.kept);
   const groups: DuplicateGroup[] = [];
   let groupIdCounter = 0;
 
@@ -36,6 +38,7 @@ export function dedupeSources(
   const buckets = new Map<string, number[]>();
 
   for (let i = 0; i < n; i++) {
+    if (!kept[i]) continue;
     const key = getDedupeKey(sources[i], analyses[i], options.level);
     if (!key) continue;
 

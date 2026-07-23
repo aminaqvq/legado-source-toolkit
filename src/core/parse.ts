@@ -3,7 +3,7 @@ import type { SourceAnalysis } from '../types/analysis.js';
 import { BookSourceArraySchema, BookSourceSchema } from './schema.js';
 import { readJsonFile } from '../utils/fs.js';
 import { warn, info } from '../utils/logger.js';
-import { isRemoteUrl, fetchWithMeta, extractBookSources, FetchRemoteError } from './fetch-remote.js';
+import { isRemoteUrl, fetchWithMeta, extractBookSources, FetchRemoteError, type FetchWithMetaOptions } from './fetch-remote.js';
 
 /**
  * Read book sources from a JSON file and validate structure.
@@ -32,7 +32,7 @@ export function readBookSources(filePath: string): {
  * - Single book source object
  * - Wrapped in {data: [...], sources: [...], bookSources: [...]}
  */
-export async function readBookSourcesFromUrl(url: string, timeout?: number, options?: { allowPrivate?: boolean }): Promise<{
+export async function readBookSourcesFromUrl(url: string, timeout?: number, options?: FetchWithMetaOptions): Promise<{
   sources: BookSource[];
   analyses: SourceAnalysis[];
   fetchMeta?: import('./fetch-remote.js').FetchMeta;
@@ -140,8 +140,12 @@ function createInitialAnalysis(source: BookSource, index: number): SourceAnalysi
   return {
     index,
     originalName: source.bookSourceName ?? '',
+    baseCleanName: source.bookSourceName ?? '',
+    dedupeKeyName: source.bookSourceName ?? '',
+    displayName: source.bookSourceName ?? '',
     cleanedName: '',
     cleanNameSteps: [],
+    transformations: [],
     originalGroup: source.bookSourceGroup ?? '',
     finalGroup: source.bookSourceGroup ?? '',
     groupChangeReason: '',
@@ -165,6 +169,7 @@ function createInitialAnalysis(source: BookSource, index: number): SourceAnalysi
     availability: 'unknown',
     duplicateKey: '',
     duplicateGroupId: null,
+    preFilterKept: true,
     kept: true,
     removedReason: null,
     score: 0,

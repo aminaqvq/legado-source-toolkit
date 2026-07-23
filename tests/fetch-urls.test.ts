@@ -6,6 +6,10 @@
  */
 
 import { describe, it, expect, vi, afterEach, beforeAll, afterAll } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { UploadStore } from '../src/server/services/upload-store.js';
 
 // ═══════════════════════════════════════════════════════
 //  A. parseApiResponse tests
@@ -173,6 +177,7 @@ describe('parseApiResponse', () => {
 
 describe('/api/fetch-urls route (app.inject)', () => {
   let app: Awaited<ReturnType<typeof import('fastify').default>>;
+  let uploadRoot: string;
 
   beforeAll(async () => {
     // Build a minimal Fastify instance with just the fetch-urls route
@@ -236,12 +241,14 @@ describe('/api/fetch-urls route (app.inject)', () => {
       }),
     }));
 
+    uploadRoot = await mkdtemp(join(tmpdir(), 'lst-fetch-urls-'));
     const { registerFetchUrlsRoutes } = await import('../src/server/routes/fetch-urls.js');
-    registerFetchUrlsRoutes(app);
+    registerFetchUrlsRoutes(app, new UploadStore(uploadRoot));
   });
 
   afterAll(async () => {
     await app.close();
+    await rm(uploadRoot, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
 

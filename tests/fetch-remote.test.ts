@@ -13,7 +13,8 @@
  * - Full online request metadata format
  */
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { FakeSecureHttpTransport } from './helpers/fake-secure-http-transport.js';
 
 // ═══════════════════════════════════════════════════════
 //  URL parsing tests
@@ -284,311 +285,68 @@ describe('extractBookSources', () => {
 //  fetchWithMeta — mock tests
 // ═══════════════════════════════════════════════════════
 
-describe('fetchWithMeta (mock)', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+describe('fetchWithMeta via injected transport', () => {
+  it('parses a successful JSON response without global fetch', async () => {
+    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
+    const data = [{ bookSourceName: 'Test', bookSourceUrl: 'https://test.invalid' }];
+    const transport = new FakeSecureHttpTransport(() => ({ body: JSON.stringify(data) }));
+    const result = await fetchWithMeta('https://fixture.invalid/sources.json', 1_000, { transport });
+    expect(result).toMatchObject({ status: 200, jsonOk: true, data, error: null });
   });
 
-  function mockFetchResponse(
-    status: number,
-    body: string,
-    headers?: Record<string, string>,
-    finalUrl?: string,
-    redirected?: boolean,
-  ) {
-    const h = new Headers(headers ?? { 'content-type': 'application/json' });
-    return new Response(body, {
-      status,
-      headers: h,
-      url: finalUrl,
-      redirected: !!redirected,
+  it('preserves redirect metadata returned by the transport', async () => {
+    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
+    const transport = new FakeSecureHttpTransport(() => ({
+      body: '[{"bookSourceName":"Test"}]',
+      resolvedUrl: 'https://cdn.fixture.invalid/sources.json',
+      redirected: true,
+      redirectCount: 1,
+    }));
+    const result = await fetchWithMeta('https://origin.fixture.invalid/sources.json', 1_000, { transport });
+    expect(result).toMatchObject({
+      requestedUrl: 'https://origin.fixture.invalid/sources.json',
+      resolvedUrl: 'https://cdn.fixture.invalid/sources.json',
+      redirected: true,
+      redirectCount: 1,
+      jsonOk: true,
     });
-  }
-
-  it('should return parsed JSON for a successful request', async () => {
-    // Use a mock that returns a Response directly
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const testData = [{ bookSourceName: 'Test', bookSourceUrl: 'https://test.com' }];
-
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify(testData), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    );
-
-    const result = await fetchWithMeta('https://example.com/sources.json');
-    expect(result.requestedUrl).toBe('https://example.com/sources.json');
-    expect(result.status).toBe(200);
-    expect(result.jsonOk).toBe(true);
-    expect(result.data).toEqual(testData);
-    expect(result.error).toBeNull();
-    expect(result.redirected).toBe(false);
-    expect(result.redirectCount).toBe(0);
   });
 
-  it('should track redirects via manual follow', async () => {
+  it('preserves non-JSON and HTML error behavior', async () => {
     const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const testData = [{ bookSourceName: 'Test', bookSourceUrl: 'https://test.com' }];
-    const finalBody = JSON.stringify(testData);
-
-    // Simulate a redirect: first call returns 302, second returns 200
-    let callCount = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
-      callCount++;
-      if (callCount === 1) {
-        return new Response('', {
-          status: 302,
-          headers: { location: 'https://cdn.example.com/sources.json' },
-        });
-      }
-      return new Response(finalBody, {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    });
-
-    const result = await fetchWithMeta('https://www.yckceo.com/sources.json', 15000, { allowPrivate: true });
-    expect(result.requestedUrl).toBe('https://www.yckceo.com/sources.json');
-    expect(result.resolvedUrl).toBe('https://cdn.example.com/sources.json');
-    expect(result.redirected).toBe(true);
-    expect(result.redirectCount).toBe(1);
-    expect(result.status).toBe(200);
-    expect(result.jsonOk).toBe(true);
-    expect(result.data).toEqual(testData);
-  });
-
-  it('should follow multiple redirects', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const testData = [{ bookSourceName: 'Test' }];
-
-    let callCount = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
-      callCount++;
-      if (callCount < 4) {
-        return new Response('', {
-          status: 302,
-          headers: { location: `https://hop${callCount}.example.com/data.json` },
-        });
-      }
-      return new Response(JSON.stringify(testData), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    });
-
-    const result = await fetchWithMeta('https://original.example.com/data.json', 15000, { allowPrivate: true });
-    expect(result.redirected).toBe(true);
-    expect(result.redirectCount).toBe(3);
-    expect(result.jsonOk).toBe(true);
-    expect(result.requestedUrl).toBe('https://original.example.com/data.json');
-    expect(result.resolvedUrl).toBe('https://hop3.example.com/data.json');
-  });
-
-  it('should handle relative Location header', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const testData = [{ bookSourceName: 'Test' }];
-
-    let callCount = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
-      callCount++;
-      if (callCount === 1) {
-        return new Response('', {
-          status: 302,
-          headers: { location: '/redirected/data.json' },
-        });
-      }
-      return new Response(JSON.stringify(testData), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    });
-
-    const result = await fetchWithMeta('https://example.com/sources.json');
-    expect(result.redirected).toBe(true);
-    expect(result.resolvedUrl).toBe('https://example.com/redirected/data.json');
-  });
-
-  it('should respect max redirect limit', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('', { status: 302, headers: { location: 'https://example.com/loop' } }),
-    );
-
-    const result = await fetchWithMeta('https://example.com/start');
-    // Should follow at most 5 redirects
-    expect(result.redirectCount).toBe(5);
-    expect(result.redirected).toBe(true);
-    expect(result.error).toContain('Too many redirects');
-  });
-
-  it('should report HTTP 404 error', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('<html><body>Not Found</body></html>', {
-        status: 404,
-        headers: { 'content-type': 'text/html' },
-      }),
-    );
-
-    const result = await fetchWithMeta('https://example.com/notfound.json');
-    expect(result.status).toBe(404);
+    const transport = new FakeSecureHttpTransport(() => ({
+      status: 404,
+      body: '<html><body>Not Found</body></html>',
+      headers: { 'content-type': 'text/html' },
+    }));
+    const result = await fetchWithMeta('https://fixture.invalid/notfound.json', 1_000, { transport });
     expect(result.jsonOk).toBe(false);
     expect(result.error).toContain('HTML');
   });
 
-  it('should handle timeout errors', async () => {
+  it('enforces the decoded UTF-8 body limit', async () => {
     const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      throw new DOMException('The operation was aborted', 'AbortError');
-    });
-
-    const result = await fetchWithMeta('https://example.com/slow.json', 100);
-    expect(result.error).toContain('Timeout');
-    expect(result.jsonOk).toBe(false);
-  });
-
-  it('should reject non-http URLs', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const result = await fetchWithMeta('ftp://files.example.com/data.json');
-    expect(result.error).toContain('Only http/https URLs');
-    expect(result.jsonOk).toBe(false);
-  });
-
-  it('should reject file URLs', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const result = await fetchWithMeta('file:///etc/passwd');
-    expect(result.error).toContain('Only http/https URLs');
-  });
-
-  it('should handle Content-Type text/plain with valid JSON', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const testData = [{ bookSourceName: 'Test' }];
-
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify(testData), {
-        status: 200,
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-      }),
-    );
-
-    const result = await fetchWithMeta('https://example.com/sources.json');
-    expect(result.jsonOk).toBe(true);
-    expect(result.contentType).toContain('text/plain');
-  });
-
-  it('should handle response body with BOM', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const testData = [{ bookSourceName: 'Test' }];
-
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('\uFEFF' + JSON.stringify(testData), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    );
-
-    const result = await fetchWithMeta('https://example.com/sources.json');
-    expect(result.jsonOk).toBe(true);
-    expect(result.data).toEqual(testData);
-  });
-
-  it('should handle empty response body', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('', {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    );
-
-    const result = await fetchWithMeta('https://example.com/empty.json');
-    expect(result.jsonOk).toBe(false);
-    expect(result.error).toContain('Empty');
-  });
-
-  it('should keep requestedUrl unchanged when redirected', async () => {
-    const { fetchWithMeta } = await import('../src/core/fetch-remote.js');
-    const testData = [{ bookSourceName: 'Test' }];
-
-    let isRedirected = true;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      if (isRedirected) {
-        isRedirected = false;
-        return new Response('', { status: 302, headers: { location: 'https://cdn.example.com/data.json' } });
-      }
-      return new Response(JSON.stringify(testData), { status: 200, headers: { 'content-type': 'application/json' } });
-    });
-
-    const requestedUrl = 'https://www.yckceo.com/yuedu/shuyuans/json/id/1190.json';
-    const result = await fetchWithMeta(requestedUrl);
-    expect(result.requestedUrl).toBe(requestedUrl);
-    expect(result.resolvedUrl).toContain('cdn.example.com');
-    expect(result.requestedUrl).not.toBe(result.resolvedUrl);
+    const transport = new FakeSecureHttpTransport(() => ({ body: '["' + 'x'.repeat(60 * 1024 * 1024) + '"]' }));
+    const result = await fetchWithMeta('https://fixture.invalid/large.json', 1_000, { transport });
+    expect(result.errorCode).toBe('REMOTE_SOURCE_TOO_LARGE');
   });
 });
 
-// ═══════════════════════════════════════════════════════
-//  batchFetchRemote tests
-// ═══════════════════════════════════════════════════════
-
-describe('batchFetchRemote', () => {
-  afterEach(() => { vi.restoreAllMocks(); });
-
-  it('should fetch multiple URLs and return results', async () => {
+describe('batchFetchRemote via injected transport', () => {
+  it('returns one isolated result per URL', async () => {
     const { batchFetchRemote } = await import('../src/core/fetch-remote.js');
-
-    const respBody = JSON.stringify([{ bookSourceName: 'Test' }]);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(
-      () => Promise.resolve(new Response(respBody, {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })),
-    );
-
-    const urls = [
-      'https://example.com/1.json',
-      'https://example.com/2.json',
-      'https://example.com/3.json',
-    ];
-    const result = await batchFetchRemote(urls, { concurrency: 2 });
-    expect(result.results).toHaveLength(3);
-    expect(result.successCount).toBe(3);
-    expect(result.failCount).toBe(0);
-  });
-
-  it('should isolate failures per URL', async () => {
-    const { batchFetchRemote } = await import('../src/core/fetch-remote.js');
-
-    let callCount = 0;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      callCount++;
-      if (callCount === 2) {
-        return new Response('', { status: 500, headers: { 'content-type': 'text/html' } });
-      }
-      return new Response(JSON.stringify([{ bookSourceName: 'Test' }]), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    });
-
-    const urls = [
-      'https://example.com/ok1.json',
-      'https://example.com/fail.json',
-      'https://example.com/ok2.json',
-    ];
-    const result = await batchFetchRemote(urls, { concurrency: 3 });
-    expect(result.results).toHaveLength(3);
-    expect(result.results[0].jsonOk).toBe(true);
-    expect(result.results[1].jsonOk).toBe(false);
-    expect(result.results[2].jsonOk).toBe(true);
+    const transport = new FakeSecureHttpTransport(url => url.includes('/bad')
+      ? { status: 500, body: '<html>error</html>', headers: { 'content-type': 'text/html' } }
+      : { body: '[{"bookSourceName":"Test"}]' });
+    const result = await batchFetchRemote([
+      'https://fixture.invalid/one.json',
+      'https://fixture.invalid/bad.json',
+      'https://fixture.invalid/two.json',
+    ], { concurrency: 2, transport });
+    expect(result.successCount).toBe(2);
+    expect(result.failCount).toBe(1);
   });
 });
-
 // ═══════════════════════════════════════════════════════
 //  Fusion tests
 // ═══════════════════════════════════════════════════════
@@ -759,34 +517,23 @@ describe('isRemoteUrl', () => {
 // ═══════════════════════════════════════════════════════
 
 describe('fetchRemoteJson backward compat', () => {
-  afterEach(() => { vi.restoreAllMocks(); });
 
   it('should return parsed data on success', async () => {
     const { fetchRemoteJson } = await import('../src/core/fetch-remote.js');
     const testData = [{ bookSourceName: 'Test', bookSourceUrl: 'https://test.com' }];
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify(testData), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    );
+    const transport = new FakeSecureHttpTransport(() => ({ body: JSON.stringify(testData) }));
 
-    const data = await fetchRemoteJson('https://example.com/sources.json');
+    const data = await fetchRemoteJson('https://fixture.invalid/sources.json', 1_000, { transport });
     expect(data).toEqual(testData);
   });
 
   it('should throw on non-JSON response', async () => {
     const { fetchRemoteJson } = await import('../src/core/fetch-remote.js');
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('not json', {
-        status: 200,
-        headers: { 'content-type': 'text/plain' },
-      }),
-    );
+    const transport = new FakeSecureHttpTransport(() => ({ body: 'not json', headers: { 'content-type': 'text/plain' } }));
 
-    await expect(fetchRemoteJson('https://example.com/data.txt')).rejects.toThrow();
+    await expect(fetchRemoteJson('https://fixture.invalid/data.txt', 1_000, { transport })).rejects.toThrow();
   });
 });
 

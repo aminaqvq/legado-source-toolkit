@@ -5,6 +5,13 @@ on:
     branches: [main, master, develop]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      package_windows:
+        description: Build NSIS and Portable Windows artifacts
+        required: true
+        default: false
+        type: boolean
 
 jobs:
   verify:
@@ -41,3 +48,49 @@ jobs:
 
       - name: Run tests
         run: pnpm test
+
+      - name: Install Chromium for browser E2E
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run browser E2E
+        run: pnpm test:e2e
+
+  windows-desktop:
+    if: github.event_name == 'workflow_dispatch' && inputs.package_windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify and package Windows desktop artifacts
+        run: |
+          pnpm typecheck
+          pnpm web:typecheck
+          pnpm desktop:typecheck
+          pnpm lint
+          pnpm test
+          pnpm web:build
+          pnpm desktop:dist:win
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-source-toolkit-windows
+          path: |
+            release/*.exe
+            release/SHA256SUMS.txt
+            release/build-report.json
+          if-no-files-found: error
+      - name: Upload desktop diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-build-diagnostics
+          path: |
+            release/**
+            test-results/**
+          if-no-files-found: ignore

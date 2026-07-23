@@ -169,8 +169,8 @@ export function resolveSafeOutputDir(dirParam: string, projectRoot: string): Res
   if (clean.startsWith('.')) {
     throw new Error('输出目录不能以 . 开头');
   }
-  if (!/^[\w-]+$/.test(clean)) {
-    throw new Error('输出目录名称只能包含字母、数字、下划线和连字符');
+  if (!/^[\w\-\u4e00-\u9fff]+$/.test(clean)) {
+    throw new Error('结果名称只能包含中文、字母、数字、下划线和连字符');
   }
   if (clean.length > 80) {
     throw new Error('输出目录名称过长');

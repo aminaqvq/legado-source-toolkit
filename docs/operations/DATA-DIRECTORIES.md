@@ -1,0 +1,1 @@
+# Data Directories`n`n`uploads/`, `artifacts/`, jobs and result directories are workspace-local. Do not copy partial journals without their associated files. Build outputs and release evidence are not user-data directories.
